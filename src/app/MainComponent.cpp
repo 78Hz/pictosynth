@@ -40,7 +40,9 @@ namespace
         mGridDefault = 500, mGridAddX, mGridOctaves, mGridEcho, mGridEchoOct, mGridClear, mGridFilter, mGridFilterInv,
         mLayerNew = 600, mLayerDup, mLayerMerge, mLayerDel, mLayerGrid, mLayerSelect = 610,
         mZoomIn = 700, mZoomOut, mZoomFit, mBeatLines, mOctaveLines,
-        mShortcuts = 800, mAbout
+        mShortcuts = 800, mAbout,
+        mPresetAdd = 900, mPresetSave, mPresetDelete, mPresetNewLib, mPresetFactory, mPresetReveal, mPresetPrev, mPresetNext,
+        mPresetLib = 950    // + library index
     };
 }
 
@@ -63,7 +65,8 @@ MainComponent::MainComponent (PictosynthProcessor& p)
     addAndMakeVisible (settingsViewport);
 
     for (juce::Component* c : std::initializer_list<juce::Component*> { &playBtn, &stopBtn, &loopBtn, &renderBtn, &analyzeBtn,
-                                                                        &zoomIn, &zoomOut, &zoomFit, &volume, &statusLabel, &posLabel, &modeBox })
+                                                                        &zoomIn, &zoomOut, &zoomFit, &volume, &statusLabel, &posLabel, &modeBox,
+                                                                        &presetBox, &prevPreset, &nextPreset })
         addAndMakeVisible (c);
     playBtn.onClick = [this] { startPlay(); };
     stopBtn.onClick = [this] { stopPlay(); };
@@ -128,6 +131,24 @@ MainComponent::MainComponent (PictosynthProcessor& p)
     setWantsKeyboardFocus (true);
     setSize (1440, 880);
 
+    // presets: install the factory library on first use
+    if (! presets.getRoot().getChildFile (PresetLibrary::factoryName).isDirectory())
+        presets.installFactoryPresets (false);
+    presets.setLibrary (PresetLibrary::factoryName);
+    presetBox.setTextWhenNothingSelected ("Presets");
+    presetBox.setTooltip ("Presets in the current library ([ and ] step through them)");
+    presetBox.onChange = [this]
+    {
+        auto list = presets.getPresets();
+        int i = presetBox.getSelectedId() - 1;
+        if (i >= 0 && i < list.size() && list[i] != doc.file) loadPreset (list[i]);
+    };
+    prevPreset.onClick = [this] { stepPreset (-1); };
+    nextPreset.onClick = [this] { stepPreset (1); };
+    prevPreset.setTooltip ("Previous preset ([)");
+    nextPreset.setTooltip ("Next preset (])");
+    refreshPresetBox();
+
     startTimerHz (30);
     // The editor can be closed before this runs (hosts may open/close it instantly).
     juce::MessageManager::callAsync ([safe = juce::Component::SafePointer<MainComponent> (this)]
@@ -169,6 +190,9 @@ void MainComponent::resized()
     zoomIn.setBounds (top.removeFromLeft (28)); top.removeFromLeft (2);
     zoomFit.setBounds (top.removeFromLeft (40)); top.removeFromLeft (12);
     modeBox.setBounds (top.removeFromLeft (170)); top.removeFromLeft (8);
+    prevPreset.setBounds (top.removeFromLeft (24)); top.removeFromLeft (2);
+    presetBox.setBounds (top.removeFromLeft (190)); top.removeFromLeft (2);
+    nextPreset.setBounds (top.removeFromLeft (24)); top.removeFromLeft (8);
     meterArea = top.removeFromRight (120).reduced (0, 8);
     top.removeFromRight (6);
     volume.setBounds (top.removeFromRight (120));
@@ -235,6 +259,7 @@ void MainComponent::changeListenerCallback (juce::ChangeBroadcaster*)
     tools.repaint();
     scoreDirty = true;
     updateTitle();
+    refreshPresetBox();
     menuItemsChanged();
 }
 
@@ -299,6 +324,8 @@ bool MainComponent::keyPressed (const juce::KeyPress& k)
     const bool cmd = mods.isCommandDown();
     const int code = k.getKeyCode();
     if (code == juce::KeyPress::spaceKey) { togglePlay(); return true; }
+    if (! cmd && k.getTextCharacter() == '[') { stepPreset (-1); return true; }
+    if (! cmd && k.getTextCharacter() == ']') { stepPreset (1); return true; }
     if (cmd && (code == 'Z' || code == 'z')) { mods.isShiftDown() ? doc.redo() : doc.undo(); return true; }
     if (cmd && (code == 'Y' || code == 'y')) { doc.redo(); return true; }
     if (cmd && (code == 'C' || code == 'c')) { doc.copySelection(); return true; }
@@ -371,11 +398,13 @@ void MainComponent::nudgeSelection (int dx, int dy)
 // ----------------------------------------------------------------- menus ----
 juce::StringArray MainComponent::getMenuBarNames()
 {
-    return { "File", "Edit", "Process", "Pitch", "Hot Filters", "Scale", "Grid", "Layer", "View", "Help" };
+    return { "File", "Presets", "Edit", "Process", "Pitch", "Hot Filters", "Scale", "Grid", "Layer", "View", "Help" };
 }
 
-juce::PopupMenu MainComponent::getMenuForIndex (int index, const juce::String&)
+juce::PopupMenu MainComponent::getMenuForIndex (int index, const juce::String& menuName)
 {
+    if (menuName == "Presets") return presetsMenu();
+    if (index > 1) --index;   // indices below follow the menus without "Presets"
     juce::PopupMenu m;
     auto add = [&m] (int id, const juce::String& text, const juce::String& key = {}, bool enabled = true, bool ticked = false)
     {
@@ -527,6 +556,14 @@ void MainComponent::menuItemSelected (int id, int)
         return;
     }
     if (id >= mLayerSelect && id < mLayerSelect + 64) { doc.canvas.activeLayer = id - mLayerSelect; doc.changed(); return; }
+    if (id >= mPresetLib && id < mPresetLib + 50)
+    {
+        auto libs = presets.getLibraries();
+        presets.setLibrary (libs[id - mPresetLib]);
+        refreshPresetBox();
+        if (auto first = presets.getPresets(); ! first.isEmpty()) loadPreset (first.getFirst());
+        return;
+    }
 
     auto contrast = [this] (float c, float l)
     {
@@ -546,6 +583,42 @@ void MainComponent::menuItemSelected (int id, int)
             o.resizable = false;
             o.componentToCentreAround = this;
             displaceWindow = o.launchAsync();
+            break;
+        }
+        case mPresetAdd: addPreset(); break;
+        case mPresetSave:
+        {
+            juce::String err;
+            proc.syncDocFromParams();
+            if (! presets.savePreset (doc, doc.file, err)) showError ("Save preset failed", err);
+            else setStatus ("Saved preset " + doc.file.getFileNameWithoutExtension());
+            break;
+        }
+        case mPresetDelete: deletePreset(); break;
+        case mPresetPrev: stepPreset (-1); break;
+        case mPresetNext: stepPreset (1); break;
+        case mPresetFactory:
+        {
+            int n = presets.installFactoryPresets (true);
+            presets.setLibrary (PresetLibrary::factoryName);
+            refreshPresetBox();
+            setStatus ("Reinstalled " + juce::String (n) + " factory presets");
+            break;
+        }
+        case mPresetReveal: presets.libraryFolder().revealToUser(); break;
+        case mPresetNewLib:
+        {
+            auto* aw = new juce::AlertWindow ("New preset library", "Name of the new library (a folder of presets)", juce::MessageBoxIconType::NoIcon);
+            aw->addTextEditor ("name", "My Presets");
+            aw->addButton ("Create", 1, juce::KeyPress (juce::KeyPress::returnKey));
+            aw->addButton ("Cancel", 0, juce::KeyPress (juce::KeyPress::escapeKey));
+            aw->enterModalState (true, juce::ModalCallbackFunction::create ([safe = juce::Component::SafePointer<MainComponent> (this), aw] (int r)
+            {
+                if (r != 1 || safe == nullptr) return;
+                safe->presets.setLibrary (aw->getTextEditorContents ("name"));
+                safe->refreshPresetBox();
+                safe->setStatus ("Library '" + safe->presets.getLibrary() + "' - use Presets > Add Preset to fill it");
+            }), true);
             break;
         }
         case mNew: newPicture(); break;
@@ -614,6 +687,7 @@ void MainComponent::menuItemSelected (int id, int)
         case mShortcuts:
             juce::AlertWindow::showMessageBoxAsync (juce::MessageBoxIconType::InfoIcon, "Keyboard Shortcuts",
                 "Space  play / stop (plays the selection if there is one)\n"
+                "[ ]  previous / next preset\n"
                 "Alt-click  eyedropper (pick brush brightness and pan)\n"
                 "Shift-drag  constrain stroke to one pitch row\n"
                 "Cmd/Ctrl-drag  snap to the tool grid\n"
@@ -818,4 +892,99 @@ void MainComponent::loadDemo()
     proc.syncParamsFromDoc();
     fitZoom();
     setStatus ("Demo picture loaded - press Space or Play");
+}
+
+// ---------------------------------------------------------------- presets ----
+juce::PopupMenu MainComponent::presetsMenu()
+{
+    juce::PopupMenu m;
+    const bool inLibrary = doc.file.existsAsFile() && doc.file.isAChildOf (presets.libraryFolder());
+    m.addItem (mPresetPrev, "Previous Preset  [");
+    m.addItem (mPresetNext, "Next Preset  ]");
+    m.addSeparator();
+    m.addItem (mPresetAdd, "Add Preset...");
+    m.addItem (mPresetSave, "Save Current Preset", inLibrary);
+    m.addItem (mPresetDelete, "Delete Current Preset...", inLibrary);
+    m.addSeparator();
+    juce::PopupMenu libs;
+    auto names = presets.getLibraries();
+    for (int i = 0; i < names.size() && i < 50; ++i)
+        libs.addItem (mPresetLib + i, names[i], true, names[i] == presets.getLibrary());
+    libs.addSeparator();
+    libs.addItem (mPresetNewLib, "New Library...");
+    m.addSubMenu ("Library: " + presets.getLibrary(), libs);
+    m.addItem (mPresetFactory, "Reinstall Factory Presets");
+    m.addItem (mPresetReveal, "Show Presets Folder");
+    return m;
+}
+
+void MainComponent::refreshPresetBox()
+{
+    auto list = presets.getPresets();
+    presetBox.clear (juce::dontSendNotification);
+    for (int i = 0; i < list.size(); ++i)
+        presetBox.addItem (list[i].getFileNameWithoutExtension(), i + 1);
+    int cur = list.indexOf (doc.file);
+    if (cur >= 0) presetBox.setSelectedId (cur + 1, juce::dontSendNotification);
+    else presetBox.setText (presets.getLibrary(), juce::dontSendNotification);
+}
+
+void MainComponent::loadPreset (const juce::File& f)
+{
+    if (! f.existsAsFile()) return;
+    const bool wasPlaying = proc.isPlaying();
+    juce::String err;
+    if (! doc.loadProject (f, err)) { showError ("Could not load preset", err); return; }
+    proc.syncParamsFromDoc();
+    fitZoom();
+    refreshPresetBox();
+    setStatus ("Preset: " + f.getFileNameWithoutExtension());
+    if (wasPlaying) startPlay();
+}
+
+void MainComponent::stepPreset (int delta)
+{
+    auto f = presets.neighbour (doc.file, delta);
+    if (f.existsAsFile()) loadPreset (f);
+}
+
+void MainComponent::addPreset()
+{
+    auto* aw = new juce::AlertWindow ("Add Preset", "Save the current sound picture into library '" + presets.getLibrary() + "'",
+                                      juce::MessageBoxIconType::NoIcon);
+    aw->addTextEditor ("name", doc.file.existsAsFile() ? doc.file.getFileNameWithoutExtension() + " 2" : juce::String ("My Preset"));
+    aw->addButton ("Add", 1, juce::KeyPress (juce::KeyPress::returnKey));
+    aw->addButton ("Cancel", 0, juce::KeyPress (juce::KeyPress::escapeKey));
+    aw->enterModalState (true, juce::ModalCallbackFunction::create ([safe = juce::Component::SafePointer<MainComponent> (this), aw] (int r)
+    {
+        if (r != 1 || safe == nullptr) return;
+        juce::String err;
+        safe->proc.syncDocFromParams();
+        auto f = safe->presets.addPreset (safe->doc, aw->getTextEditorContents ("name"), err);
+        if (f == juce::File()) { safe->showError ("Add preset failed", err); return; }
+        safe->refreshPresetBox();
+        safe->updateTitle();
+        safe->setStatus ("Added preset " + f.getFileNameWithoutExtension());
+    }), true);
+}
+
+void MainComponent::deletePreset()
+{
+    auto f = doc.file;
+    if (! f.isAChildOf (presets.libraryFolder())) return;
+    auto opts = juce::MessageBoxOptions{}.withIconType (juce::MessageBoxIconType::WarningIcon)
+                                         .withTitle ("Delete preset")
+                                         .withMessage ("Delete '" + f.getFileNameWithoutExtension() + "'? This cannot be undone.")
+                                         .withButton ("Delete", 1)
+                                         .withButton ("Cancel", 0)
+                                         .withAssociatedComponent (this);
+    messageBox = juce::AlertWindow::showScopedAsync (opts, [safe = juce::Component::SafePointer<MainComponent> (this), f] (int r)
+    {
+        if (r != 1 || safe == nullptr) return;
+        auto next = safe->presets.neighbour (f, 1);
+        safe->presets.deletePreset (f);
+        safe->doc.file = juce::File();
+        if (next != f && next.existsAsFile()) safe->loadPreset (next);
+        safe->refreshPresetBox();
+    });
 }

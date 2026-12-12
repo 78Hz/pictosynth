@@ -6,6 +6,7 @@
 #include <JuceHeader.h>
 #include "Document.h"
 #include "PluginProcessor.h"
+#include "PresetLibrary.h"
 #include "FFT.h"
 #include <thread>
 
@@ -151,6 +152,42 @@ int runSelfTest (const juce::File& dir)
         expect (db.ampMapCurve == da.ampMapCurve && std::abs (db.ampMapGain - 0.8f) < 1e-6f && db.ampMapEnabled, "amplitude map saved in the project");
         auto sc = db.buildScore();
         expect (sc->rowGain[0] < 0.01f && sc->rowGain[71] > 3.0f, "amplitude map reaches the synth (row gains)");
+    }
+
+    // presets: factory library installs, every preset loads and makes sound; add / step / delete
+    {
+        PresetLibrary lib (dir.getChildFile ("Presets"));
+        lib.getRoot().deleteRecursively();
+        int n = lib.installFactoryPresets (false);
+        lib.setLibrary (PresetLibrary::factoryName);
+        auto list = lib.getPresets();
+        expect (n == PresetLibrary::numFactoryPresets() && list.size() == n, "factory presets installed");
+        bool allSound = true;
+        for (auto& f : list)
+        {
+            Document d;
+            if (! d.loadProject (f, err)) { allSound = false; std::printf ("      cannot load %s\n", f.getFileName().toRawUTF8()); continue; }
+            std::vector<float> pl, pr;
+            ps::renderScore (d.buildScore(), 44100.0, d.phaseMode, d.level, d.rampMs, pl, pr);
+            double e = 0; bool finite = true; float peak = 0;
+            for (size_t i = 0; i < pl.size(); ++i) { e += pl[i] * pl[i] + pr[i] * pr[i]; finite &= std::isfinite (pl[i]) && std::isfinite (pr[i]); peak = std::max (peak, std::max (std::abs (pl[i]), std::abs (pr[i]))); }
+            double rmsv = std::sqrt (e / std::max<size_t> (1, 2 * pl.size()));
+            std::printf ("      %-24s %5.1f s  rms %.3f  peak %.2f  %s\n", f.getFileNameWithoutExtension().toRawUTF8(),
+                         pl.size() / 44100.0, rmsv, peak, ps::instrumentTypeName (d.instrument.type));
+            logText << "      " << f.getFileNameWithoutExtension() << ": rms " << juce::String (rmsv, 3) << ", peak " << juce::String (peak, 2) << "\n";
+            if (! finite || rmsv < 0.02 || peak < 0.4f || peak > 0.8f) allSound = false;
+        }
+        expect (allSound, "every factory preset loads and plays at an even level (peak 0.4-0.8)");
+        expect (lib.installFactoryPresets (false) == 0, "reinstall without overwrite keeps user edits");
+
+        lib.setLibrary ("Mine");
+        Document d; d.loadDemo();
+        auto a = lib.addPreset (d, "Pad", err), b = lib.addPreset (d, "Pad", err);
+        expect (a.existsAsFile() && b.existsAsFile() && a != b && lib.getPresets().size() == 2, "add preset (unique names)");
+        expect (lib.neighbour (a, 1) == b && lib.neighbour (b, 1) == a && lib.neighbour (a, -1) == b, "next / previous wrap around");
+        expect (lib.deletePreset (b) && lib.getPresets().size() == 1 && lib.getLibraries().contains ("Mine"), "delete preset");
+        Document r; r.loadProject (a, err);
+        expect (r.canvas.layers[0].r.d == d.canvas.layers[0].r.d && r.instrument.type == d.instrument.type, "a preset reloads identically");
     }
 
     // undo / redo

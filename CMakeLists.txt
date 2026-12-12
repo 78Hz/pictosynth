@@ -99,6 +99,7 @@ target_sources(Pictosynth PRIVATE
     src/app/Panels.cpp
     src/app/InstrumentPanel.cpp
     src/app/DisplacementPanel.cpp
+    src/app/PresetLibrary.cpp
     src/app/MainComponent.cpp
     src/app/StandaloneApp.cpp
     src/app/SelfTest.cpp)

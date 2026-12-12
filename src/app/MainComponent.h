@@ -3,6 +3,7 @@
 #include "Document.h"
 #include "CanvasView.h"
 #include "Panels.h"
+#include "PresetLibrary.h"
 
 class PictosynthProcessor;
 
@@ -68,7 +69,16 @@ private:
                      analyzeBtn { "Analyze sound..." }, zoomIn { "+" }, zoomOut { "-" }, zoomFit { "Fit" };
     juce::ToggleButton loopBtn { "Loop" };
     juce::Slider volume;
-    juce::ComboBox modeBox;
+    juce::ComboBox modeBox, presetBox;
+    juce::TextButton prevPreset { "<" }, nextPreset { ">" };
+    PresetLibrary presets;
+    juce::ScopedMessageBox messageBox;
+    void refreshPresetBox();
+    void loadPreset (const juce::File& f);
+    void stepPreset (int delta);
+    void addPreset();
+    void deletePreset();
+    juce::PopupMenu presetsMenu();
     std::unique_ptr<juce::AudioProcessorValueTreeState::ButtonAttachment> loopAttach;
     std::unique_ptr<juce::AudioProcessorValueTreeState::SliderAttachment> volumeAttach;
     std::unique_ptr<juce::AudioProcessorValueTreeState::ComboBoxAttachment> modeAttach;
