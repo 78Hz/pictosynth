@@ -85,6 +85,55 @@ int runSelfTest (const juce::File& dir)
     expect (l440 > 0.3f && r440 < 0.05f && r220 > 0.2f && l220 < 0.05f, "analysis recovers pitch, time and pan");
     expect (d5.analyzeSoundFile (wav, true, err) && d5.canvas.grid.at (100, d5.canvas.rowToY (36)) > 0.3f, "analyze into grid layer");
 
+    // instruments: a rendered WAV becomes a Sampler sample, pitched by the rows
+    {
+        Document ds;
+        ds.canvas = ps::Canvas (64, 72, false);
+        for (int x = 0; x < 64; ++x) ds.canvas.layers[0].r.at (x, ds.canvas.rowToY (24)) = ds.canvas.layers[0].g.at (x, ds.canvas.rowToY (24)) = 1.0f;  // 220 Hz
+        auto toneWav = dir.getChildFile ("tone A2.wav");
+        ds.renderToFile (toneWav, true, 1, err);
+        Document dp;
+        dp.canvas = ps::Canvas (64, 72, false);
+        for (int x = 0; x < 64; ++x) dp.canvas.layers[0].r.at (x, dp.canvas.rowToY (36)) = dp.canvas.layers[0].g.at (x, dp.canvas.rowToY (36)) = 1.0f; // 440 Hz
+        dp.instrument.type = ps::InstrumentType::Sampler;
+        dp.instrument.loopMode = ps::LoopMode::Crossfaded;
+        expect (dp.loadSample (toneWav, 0, err) && dp.instrument.zones.size() == 1, "load a WAV into the Sampler");
+        expect (dp.instrument.zones[0].rootNote == 57, "base pitch read from the file name (A2)");
+        std::vector<float> outL, outR;
+        ps::renderScore (dp.buildScore(), 44100.0, ps::PhaseMode::None, 1.0f, 4.0f, outL, outR);
+        std::vector<float> mid (outL.begin() + 20000, outL.begin() + 52768);
+        size_t n = 32768; std::vector<std::complex<double>> sp (n);
+        for (size_t i = 0; i < n; ++i) sp[i] = mid[i] * (0.5 - 0.5 * std::cos (2 * M_PI * i / (n - 1)));
+        ps::fft (sp);
+        size_t best = 1; for (size_t k = 1; k < n / 2; ++k) if (std::abs (sp[k]) > std::abs (sp[best])) best = k;
+        double hz = best * 44100.0 / n;
+        std::printf ("      sampler row at 440 Hz plays %.1f Hz\n", hz);
+        expect (std::abs (hz - 440.0) < 3.0, "sampler plays the sample at the row's pitch");
+
+        // MultiSampler from several files with note names
+        auto f2 = dir.getChildFile ("tone C4.wav");
+        toneWav.copyFileTo (f2);
+        Document dm;
+        dm.instrument.type = ps::InstrumentType::MultiSampler;
+        juce::Array<juce::File> files { toneWav, f2 };
+        expect (dm.addSamples (files, err) == 2 && dm.instrument.zones[0].rootNote == 57 && dm.instrument.zones[1].rootNote == 72
+                && dm.instrument.zones[0].highNote < dm.instrument.zones[1].lowNote, "MultiSampler built from note names with auto ranges");
+
+        // projects keep instruments and samples
+        dp.instrument.gain = 0.7f; dp.instrument.attackMs = 12.0f;
+        dp.instrument.osc[1].ratio = 1.5f; dp.instrument.mwMode = ps::MultiWaveMode::FMChain;
+        auto pf = dir.getChildFile ("sampler.pxs");
+        dp.saveProject (pf, err);
+        Document dr;
+        dr.loadProject (pf, err);
+        auto& a = dp.instrument; auto& b = dr.instrument;
+        expect (b.type == a.type && b.loopMode == a.loopMode && b.zones.size() == 1 && b.zones[0].sample
+                && b.zones[0].sample->left == a.zones[0].sample->left && b.zones[0].rootNote == 57
+                && std::abs (b.gain - 0.7f) < 1e-6f && std::abs (b.attackMs - 12.0f) < 1e-6f
+                && std::abs (b.osc[1].ratio - 1.5f) < 1e-6f && b.mwMode == ps::MultiWaveMode::FMChain,
+                "project round trip keeps the instrument and its samples");
+    }
+
     // undo / redo
     float before = doc.canvas.layers[0].r.at (100, doc.canvas.rowToY (36));
     doc.applyProcess (ps::Process::OctaveUp);

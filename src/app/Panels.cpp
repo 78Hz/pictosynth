@@ -1,4 +1,5 @@
 #include "Panels.h"
+#include "InstrumentPanel.h"
 
 static const juce::Colour panelBg (0xff202328), headerCol (0xff9fb7d0);
 
@@ -281,43 +282,11 @@ SettingsPanel::SettingsPanel (Document& d, juce::AudioProcessorValueTreeState& p
     duration.slider.onValueChange = [this] { tempoEdited (4); };
     for (auto* s : { &bpm, &spp, &duration }) s->slider.setSkewFactorFromMidPoint (s == &bpm ? 120.0 : s == &spp ? 1000.0 : 10.0);
 
-    for (int i = 0; i < (int) ps::Wavetable::Preset::NumPresets; ++i)
-        waveBox.addItem (ps::Wavetable::presetName ((ps::Wavetable::Preset) i), i + 1);
-    waveBox.addItem ("Custom (drawn)", 100);
-    waveBox.onChange = [this]
-    {
-        if (updating || waveBox.getSelectedId() == 100) return;
-        int idx = waveBox.getSelectedId() - 1;
-        doc.setWavetable (ps::Wavetable::preset ((ps::Wavetable::Preset) idx), idx);
-        waveEditor.setCycle (doc.wavetable->cycle());
-        if (onSoundSettingsChanged) onSoundSettingsChanged();
-    };
-    waveEditor.onEdited = [this] (const std::vector<float>& c)
-    {
-        doc.setWavetable (c, -1);
-        waveEditor.setCycle (doc.wavetable->cycle());
-        updating = true; waveBox.setSelectedId (100, juce::dontSendNotification); updating = false;
-        if (onSoundSettingsChanged) onSoundSettingsChanged();
-    };
-    auto editOp = [this] (std::function<void (std::vector<float>&)> fn)
-    {
-        auto c = doc.wavetable->cycle();
-        fn (c);
-        waveEditor.onEdited (c);
-    };
-    normBtn.onClick = [editOp] { editOp ([] (auto& c) { ps::Wavetable::normalise (c); }); };
-    revBtn.onClick  = [editOp] { editOp ([] (auto& c) { ps::Wavetable::reverse (c); }); };
-    lpBtn.onClick   = [editOp] { editOp ([] (auto& c) { ps::Wavetable::lowPass (c); }); };
-    hpBtn.onClick   = [editOp] { editOp ([] (auto& c) { ps::Wavetable::highPass (c); }); };
-    joinBtn.onClick = [editOp] { editOp ([] (auto& c) { ps::Wavetable::smoothJoin (c); }); };
+    instrumentPanel = std::make_unique<InstrumentPanel> (doc);
+    instrumentPanel->onChanged = [this] { if (onSoundSettingsChanged) onSoundSettingsChanged(); };
+    instrumentPanel->onLayoutChanged = [this] { if (onLayoutChanged) onLayoutChanged(); resized(); };
+    addAndMakeVisible (*instrumentPanel);
 
-    phaseBox.addItemList ({ "Phase: None", "Phase: Small Mono", "Phase: Large Mono", "Phase: Small Stereo", "Phase: Large Stereo" }, 1);
-    phaseBox.onChange = [this]
-    {
-        if (updating) return;
-        doc.phaseMode = (ps::PhaseMode) (phaseBox.getSelectedId() - 1);
-        if (onSoundSettingsChanged) onSoundSettingsChanged();
-    };
     // Automatable playback parameters
     using SA = juce::AudioProcessorValueTreeState::SliderAttachment;
     attachments.add (new SA (params, "declick", ramp.slider));
@@ -332,11 +301,12 @@ SettingsPanel::SettingsPanel (Document& d, juce::AudioProcessorValueTreeState& p
 
     for (juce::Component* c : std::initializer_list<juce::Component*> {
              &tuningBox, &loadScl, &master, &octave, &sizeLabel, &widthEd, &heightEd, &scaleToggle, &applySize,
-             &stereoToggle, &bpm, &ppb, &bpmBeats, &spp, &duration, &waveBox, &waveEditor, &normBtn, &revBtn,
-             &lpBtn, &hpBtn, &joinBtn, &phaseBox, &ramp, &level, &transpose, &root, &voices, &release })
+             &stereoToggle, &bpm, &ppb, &bpmBeats, &spp, &duration, &ramp, &level, &transpose, &root, &voices, &release })
         addAndMakeVisible (c);
     refresh();
 }
+
+SettingsPanel::~SettingsPanel() = default;
 
 void SettingsPanel::tempoEdited (int which)
 {
@@ -373,10 +343,9 @@ void SettingsPanel::refresh()
     bpmBeats.slider.setValue (tb.beatsPerMeasure, juce::dontSendNotification);
     spp.slider.setValue (tb.spp, juce::dontSendNotification);
     duration.slider.setValue (tb.secondsForWidth (doc.canvas.width()), juce::dontSendNotification);
-    waveBox.setSelectedId (doc.wavePreset < 0 ? 100 : doc.wavePreset + 1, juce::dontSendNotification);
-    waveEditor.setCycle (doc.wavetable->cycle());
-    phaseBox.setSelectedId ((int) doc.phaseMode + 1, juce::dontSendNotification);
     updating = false;
+    instrumentPanel->refresh();
+    if (const int ideal = getIdealHeight(); ideal != lastIdealHeight) { lastIdealHeight = ideal; if (onLayoutChanged) onLayoutChanged(); }
 }
 
 void SettingsPanel::paint (juce::Graphics& g)
@@ -384,53 +353,51 @@ void SettingsPanel::paint (juce::Graphics& g)
     g.fillAll (panelBg);
     g.setColour (headerCol);
     g.setFont (juce::FontOptions (12.0f, juce::Font::bold));
-    const char* names[] = { "TUNING SPACE", "PICTURE", "TEMPO / DURATION", "INSTRUMENT: WAVESYNTH", "PLAYBACK (automatable)" };
+    const char* names[] = { "TUNING SPACE", "PICTURE", "TEMPO / DURATION", "INSTRUMENT", "PLAYBACK (automatable)" };
     for (int i = 0; i < headerYs.size() && i < 5; ++i)
         g.drawText (names[i], 8, headerYs[i], getWidth() - 16, 16, juce::Justification::left);
 }
 
-void SettingsPanel::resized()
+void SettingsPanel::resized() { layout (true); }
+int SettingsPanel::getIdealHeight() { return layout (false); }
+
+int SettingsPanel::layout (bool apply)
 {
-    headerYs.clear();
-    auto b = getLocalBounds().reduced (6);
-    auto header = [&] { headerYs.add (b.getY()); b.removeFromTop (18); };
+    if (apply) headerYs.clear();
+    auto b = getLocalBounds().reduced (6).withHeight (100000);
+    auto set = [&] (juce::Component& c, juce::Rectangle<int> r) { if (apply) c.setBounds (r); };
+    auto header = [&] { if (apply) headerYs.add (b.getY()); b.removeFromTop (18); };
 
     header();
     auto row = b.removeFromTop (22);
-    loadScl.setBounds (row.removeFromRight (90)); row.removeFromRight (4); tuningBox.setBounds (row);
+    set (loadScl, row.removeFromRight (90)); row.removeFromRight (4); set (tuningBox, row);
     b.removeFromTop (2);
-    master.setBounds (b.removeFromTop (24));
-    octave.setBounds (b.removeFromTop (24));
+    set (master, b.removeFromTop (24));
+    set (octave, b.removeFromTop (24));
     b.removeFromTop (8);
 
     header();
     row = b.removeFromTop (22);
-    sizeLabel.setBounds (row.removeFromLeft (44));
-    widthEd.setBounds (row.removeFromLeft (56)); row.removeFromLeft (4);
-    heightEd.setBounds (row.removeFromLeft (48)); row.removeFromLeft (4);
-    applySize.setBounds (row);
+    set (sizeLabel, row.removeFromLeft (44));
+    set (widthEd, row.removeFromLeft (56)); row.removeFromLeft (4);
+    set (heightEd, row.removeFromLeft (48)); row.removeFromLeft (4);
+    set (applySize, row);
     row = b.removeFromTop (22);
-    scaleToggle.setBounds (row.removeFromLeft (row.getWidth() / 2));
-    stereoToggle.setBounds (row);
+    set (scaleToggle, row.removeFromLeft (row.getWidth() / 2));
+    set (stereoToggle, row);
     b.removeFromTop (8);
 
     header();
-    for (auto* s : { &bpm, &ppb, &bpmBeats, &spp, &duration }) s->setBounds (b.removeFromTop (24));
+    for (auto* s : { &bpm, &ppb, &bpmBeats, &spp, &duration }) set (*s, b.removeFromTop (24));
     b.removeFromTop (8);
 
     header();
-    waveBox.setBounds (b.removeFromTop (22));
-    b.removeFromTop (4);
-    waveEditor.setBounds (b.removeFromTop (80));
-    b.removeFromTop (2);
-    row = b.removeFromTop (22);
-    int w5 = row.getWidth() / 5;
-    for (auto* btn : { &normBtn, &revBtn, &lpBtn, &hpBtn, &joinBtn }) btn->setBounds (row.removeFromLeft (w5).reduced (1, 0));
-    b.removeFromTop (4);
-    phaseBox.setBounds (b.removeFromTop (22));
-    b.removeFromTop (2);
+    if (apply) instrumentPanel->setBounds (b.withHeight (10));   // width first, then measure
+    const int ih = instrumentPanel->getIdealHeight();
+    set (*instrumentPanel, b.removeFromTop (ih));
     b.removeFromTop (8);
 
     header();
-    for (auto* s : { &level, &ramp, &transpose, &root, &voices, &release }) s->setBounds (b.removeFromTop (24));
+    for (auto* s : { &level, &ramp, &transpose, &root, &voices, &release }) set (*s, b.removeFromTop (24));
+    return b.getY() + 6;
 }

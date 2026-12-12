@@ -117,6 +117,7 @@ MainComponent::MainComponent (PictosynthProcessor& p)
     settings.onSoundSettingsChanged = [this] { soundSettingsChanged(); };
     settings.onPictureResized = [this] { fitZoom(); };
     settings.onLoadScl = [this] { loadScl(); };
+    settings.onLayoutChanged = [this] { juce::MessageManager::callAsync ([safe = juce::Component::SafePointer<MainComponent> (this)] { if (safe) safe->resized(); }); };
 
     doc.addChangeListener (this);
     setWantsKeyboardFocus (true);
@@ -173,7 +174,12 @@ void MainComponent::resized()
     toolsViewport.setBounds (left);
     tools.setSize (left.getWidth() - (left.getHeight() < 620 ? toolsViewport.getScrollBarThickness() : 0), std::max (620, left.getHeight()));
     settingsViewport.setBounds (right);
-    settings.setSize (right.getWidth() - (right.getHeight() < 800 ? settingsViewport.getScrollBarThickness() : 0), std::max (800, right.getHeight()));
+    {
+        const int sbw = settingsViewport.getScrollBarThickness();
+        settings.setSize (right.getWidth() - sbw, 100);
+        const int ideal = settings.getIdealHeight();
+        settings.setSize (right.getWidth() - (ideal > right.getHeight() ? sbw : 0), std::max (ideal, right.getHeight()));
+    }
     viewport.setBounds (b.reduced (2));
 }
 

@@ -31,6 +31,7 @@ add_library(pictosynth_core STATIC
     src/core/Tuning.cpp
     src/core/Canvas.cpp
     src/core/Wavetable.cpp
+    src/core/Instrument.cpp
     src/core/ImageSynth.cpp
     src/core/Analyzer.cpp
     src/core/Processes.cpp
@@ -96,6 +97,7 @@ target_sources(Pictosynth PRIVATE
     src/app/Document.cpp
     src/app/CanvasView.cpp
     src/app/Panels.cpp
+    src/app/InstrumentPanel.cpp
     src/app/MainComponent.cpp
     src/app/StandaloneApp.cpp
     src/app/SelfTest.cpp)

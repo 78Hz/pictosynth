@@ -91,8 +91,8 @@ Everything ends up in `build/Pictosynth_artefacts/Release/<Format>/`.
 
 ### Tests
 
-- `core_tests`: 69 checks on the engine (pitch, amplitude, panning, timing, aliasing, analysis, brushes, MIDI transposition, tempo override, release).
-- `Pictosynth --selftest <dir>`: 26 checks on the app and the plug-in processor (projects, files, undo, live edits on the audio thread, MIDI polyphony, host sync with a simulated DAW playhead, state round trip).
+- `core_tests`: 87 checks on the engine (pitch, amplitude, panning, timing, aliasing, analysis, brushes, MIDI transposition, tempo override, release, every instrument type).
+- `Pictosynth --selftest <dir>`: 31 checks on the app and the plug-in processor (projects, files, undo, live edits on the audio thread, MIDI polyphony, host sync with a simulated DAW playhead, state round trip).
 - `pictosynth_host_test <plugin> [state]`: a minimal DAW that loads the built **VST3 / LV2 / AU** through JUCE's hosting code. It checks the parameters, MIDI playback pitch, transposition, automation, state, a sample-rate change and the editor.
 - `pictosynth_clap_test <plugin.clap> <state>`: a minimal **CLAP** host written against the CLAP headers.
 - CI runs all of the above on Windows, macOS and Linux, plus Apple's `auval` on the AU.
@@ -121,7 +121,15 @@ Other command-line options: `--demo`, `--open <file>`, `--render <out.wav>`, `--
 - BPM, pixels per beat, beats per bar, SPP and seconds are linked: edit any one and the others follow.
 - SPP is always measured at 44.1 kHz, so duration doesn't depend on the device's sample rate.
 
-**Instrument (WaveSynth)**
+**Instruments**
+- **WaveSynth:** wavetable oscillator per row.
+- **GrainSynth:** grain window × wavetable, with formant, grain length, five grain shapes and a formant sweep.
+- **MultiWave:** three oscillators (level, pitch %, detune) in 8 modes: parallel, FM, FM chain, phase distortion, waveshaper, pulse width, fuzzy, and A+B attack / C sustain.
+- **Sampler:** one sample pitched to each row from its base pitch (read from the file name, e.g. `Piano C3.wav`). One-shot, loop, crossfaded loop, or the file's own loop points.
+- **MultiSampler:** up to 32 samples with key ranges, set automatically from note names in the file names.
+- All instruments: gain, plus attack and release applied when a pixel note starts and ends. Samples are stored inside the project and the plug-in state.
+
+**WaveSynth details**
 - 2048-sample wavetable with band-limited mip levels, so high notes don't alias.
 - Presets: Sine, Triangle, Saw, Square, Organ, Bell, Hollow, Pulse 25%.
 - Draw your own waveform; Normalize / Reverse / Low-pass / High-pass / smooth the loop join.
@@ -191,7 +199,7 @@ Each phase is self-contained and builds on the core above.
 
 | Phase | MetaSynth area | Main work |
 |---|---|---|
-| 2 | **Rest of the Image Synth** | Other instruments: GrainSynth, MultiWave (FM, phase distortion, waveshaper modes), Sampler, MultiSampler. Amplitude Map; displacement maps; Scale XY / Rotate / Offset tools; Remap Colors curves; floating paste with transfer mode; presets library with live switching (`[` `]`); oversampled render. |
+| 2 | **Rest of the Image Synth** | ~~Instruments~~ (done). Amplitude Map; displacement maps; Scale XY / Rotate / Offset tools; Remap Colors curves; floating paste with transfer mode; presets library with live switching (`[` `]`); oversampled render. |
 | 3 | **Sample Editor + Image Filter** | Waveform editor (select, zoom, fades, crossfades, normalise). The image as a time-varying stereo FFT filter bank (pixel = band gain, 50% = 0 dB); batch processing. |
 | 4 | **Effects Room** | ~25 envelope-driven effects: pitch/time, convolution, waveshaper, echoes, reverb, resonator, harmonics, granular, shuffler, VFT, chorus/phaser/flanger, dynamics, EQ, filters, ring mod. |
 | 5 | **Spectrum Synth** | Analysis into partial events (amplitude/frequency/phase), event interpolation modes, harmonic brushes, formant filters, rendering to multisamples. |

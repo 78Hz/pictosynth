@@ -18,8 +18,7 @@ public:
     ps::Canvas canvas { 512, 96, true };
     ps::Tuning tuning;
     ps::TimeBase timeBase;
-    std::shared_ptr<const ps::Wavetable> wavetable = std::make_shared<ps::Wavetable>();
-    int wavePreset = 0;                       // index into Wavetable::Preset or -1 = custom
+    ps::Instrument instrument;                // what the rows play (WaveSynth, GrainSynth, MultiWave, Sampler, MultiSampler)
     ps::PhaseMode phaseMode = ps::PhaseMode::LargeStereo;
     float rampMs = 4.0f;
     float level = 0.25f;
@@ -52,7 +51,12 @@ public:
     void echoToGrid (bool allOctaves);
     void resizeCanvas (int w, int h, bool scale);
     void setStereo (bool s);
-    void setWavetable (const std::vector<float>& cycle, int presetIndex);
+    void setWavetable (const std::vector<float>& cycle, int presetIndex);   // WaveSynth / GrainSynth table
+
+    // Samples (Sampler / MultiSampler). Up to 60 s each; stored inside the project.
+    bool loadSample (const juce::File& f, int zoneIndex, juce::String& error);  // zoneIndex -1 = append a zone
+    int addSamples (const juce::Array<juce::File>& files, juce::String& error);  // MultiSampler: notes from file names
+    std::shared_ptr<ps::SampleData> readSample (const juce::File& f, juce::String& error);
 
     // Clipboard
     void copySelection();
@@ -61,6 +65,8 @@ public:
     bool hasClipboard() const { return clipboard.width() > 0; }
 
     // Serialisation (projects and plugin state)
+    static std::unique_ptr<juce::XmlElement> instrumentToXml (const ps::Instrument&);
+    static ps::Instrument instrumentFromXml (const juce::XmlElement&);
     std::unique_ptr<juce::XmlElement> createXml() const;
     bool restoreFromXml (const juce::XmlElement& xml, juce::String& error, bool undoable);
 

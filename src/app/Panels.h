@@ -56,12 +56,17 @@ private:
     juce::Rectangle<int> swatch;
 };
 
+class InstrumentPanel;
+
 // -------------------------------------------------------- settings panel ----
 class SettingsPanel : public juce::Component
 {
 public:
     SettingsPanel (Document& d, juce::AudioProcessorValueTreeState& params);
+    ~SettingsPanel() override;
     void resized() override;
+    int getIdealHeight();
+    std::function<void()> onLayoutChanged;
     void paint (juce::Graphics&) override;
     void refresh();                        // pull values from the document
 
@@ -73,7 +78,7 @@ private:
     void tempoEdited (int which);
     Document& doc;
     bool updating = false;
-    juce::ComboBox tuningBox, waveBox, phaseBox;
+    juce::ComboBox tuningBox;
     juce::TextButton loadScl { "Load .scl..." };
     LabeledSlider master { "Master", 9, 129, 1 }, octave { "Bottom oct", -8, 0, 1 };
     juce::Label sizeLabel;
@@ -82,8 +87,9 @@ private:
     juce::TextButton applySize { "Apply size" };
     LabeledSlider bpm { "BPM", 10, 600, 0.01 }, ppb { "Px/beat", 1, 256, 1 }, bpmBeats { "Beats/bar", 1, 16, 1 },
                   spp { "SPP", 1, 100000, 0.01 }, duration { "Seconds", 0.05, 900, 0.001 };
-    WavetableEditor waveEditor;
-    juce::TextButton normBtn { "Norm" }, revBtn { "Rev" }, lpBtn { "LP" }, hpBtn { "HP" }, joinBtn { "Join" };
+    std::unique_ptr<InstrumentPanel> instrumentPanel;
+    int lastIdealHeight = -1;
+    int layout (bool apply);
     LabeledSlider ramp { "Declick ms", 0.1, 50, 0.1 }, level { "Level", 0.01, 1, 0.01 },
                   transpose { "Transpose", -48, 48, 1 }, root { "Root note", 0, 127, 1 },
                   voices { "Voices", 1, 8, 1 }, release { "Release ms", 1, 4000, 0.1 };

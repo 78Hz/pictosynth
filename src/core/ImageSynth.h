@@ -3,6 +3,7 @@
 // red = left amplitude, green = right amplitude (linear 0..1).
 #pragma once
 #include "Wavetable.h"
+#include "Instrument.h"
 #include "Canvas.h"
 #include "Tuning.h"
 #include <memory>
@@ -36,12 +37,17 @@ struct Score
     std::vector<float> ampL, ampR;   // column-major: [x * h + row]
     std::vector<double> freqs;       // per row
     std::vector<float> rowGain;      // "Amplitude Map": gain per row (1 = unchanged)
-    std::shared_ptr<const Wavetable> table;
+    std::shared_ptr<const Instrument> instrument;
+    std::shared_ptr<const Wavetable> table;   // = instrument->table (WaveSynth/GrainSynth)
     double spp = 689.0625;
     int pixelsPerBeat = 32;
 
     static std::shared_ptr<Score> build (const Canvas&, const Tuning&, const TimeBase&,
-                                         std::shared_ptr<const Wavetable>,
+                                         std::shared_ptr<const Instrument>,
+                                         const std::vector<float>* rowGain = nullptr);
+    // Convenience: a WaveSynth playing `table`
+    static std::shared_ptr<Score> build (const Canvas&, const Tuning&, const TimeBase&,
+                                         std::shared_ptr<const Wavetable> table,
                                          const std::vector<float>* rowGain = nullptr);
 };
 
@@ -75,10 +81,21 @@ public:
 private:
     struct Row
     {
-        double phL = 0, phR = 0;
+        double phL = 0, phR = 0;          // main oscillator phase (WaveSynth stereo phases, osc A, grain period)
+        double phB = 0, phC = 0;          // MultiWave oscillators B and C
+        double samplePos = 0;             // Sampler read position (in sample frames)
+        int zone = -1;                    // MultiSampler zone chosen at note start
+        long long age = 0;                // samples since the row's note started
+        unsigned noise = 22222;           // per-row random generator (Fuzzy)
+        float fuzz = 0;
         float curL = 0, curR = 0, tgtL = 0, tgtR = 0, stepL = 0, stepR = 0;
         int rampLeft = 0;
+        // note envelope (attack / release), separate from column-to-column smoothing
+        bool noteOn = false;
+        float env = 0, envStep = 0, envTgt = 0;
+        int envLeft = 0;
     };
+    void generate (Row& st, double f, int seg, float* gl, float* gr, bool& stereoOut);
     void resetRows();
     double samplesPerColumn() const;
 
@@ -92,6 +109,7 @@ private:
     int releaseLen = 0, releaseLeft = 0;
     int lastCol = -2;
     std::mt19937 rng { 1234 };
+    std::vector<float> scratchL, scratchR;
 };
 
 // Offline render of the whole picture (or a column range). Output is raw float

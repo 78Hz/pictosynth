@@ -51,7 +51,7 @@ bool Document::redo()
 
 std::shared_ptr<ps::Score> Document::buildScore() const
 {
-    return ps::Score::build (canvas, tuning, timeBase, wavetable);
+    return ps::Score::build (canvas, tuning, timeBase, std::make_shared<const ps::Instrument> (instrument));
 }
 
 // ------------------------------------------------------------ operations ----
@@ -150,8 +150,8 @@ void Document::setStereo (bool s)
 
 void Document::setWavetable (const std::vector<float>& cycle, int presetIndex)
 {
-    wavetable = std::make_shared<ps::Wavetable> (cycle);
-    wavePreset = presetIndex;
+    instrument.table = std::make_shared<ps::Wavetable> (cycle);
+    instrument.wavePreset = presetIndex;
     changed();
 }
 
@@ -239,8 +239,7 @@ std::unique_ptr<juce::XmlElement> Document::createXml() const
     root.setAttribute ("phaseMode", (int) phaseMode);
     root.setAttribute ("rampMs", rampMs);
     root.setAttribute ("level", level);
-    root.setAttribute ("wavePreset", wavePreset);
-    root.setAttribute ("wavetable", encodeFloats (wavetable->cycle()));
+    root.addChildElement (instrumentToXml (instrument).release());
     root.setAttribute ("activeLayer", canvas.activeLayer);
     root.setAttribute ("comments", comments);
     for (auto& L : canvas.layers)
@@ -296,19 +295,222 @@ bool Document::restoreFromXml (const juce::XmlElement& xmlRef, juce::String& err
     phaseMode = (ps::PhaseMode) juce::jlimit (0, 4, xml->getIntAttribute ("phaseMode", 4));
     rampMs = (float) xml->getDoubleAttribute ("rampMs", 4.0);
     level = (float) xml->getDoubleAttribute ("level", 0.25);
-    wavePreset = xml->getIntAttribute ("wavePreset", 0);
-    std::vector<float> cyc;
-    juce::MemoryBlock mb;
-    if (mb.fromBase64Encoding (xml->getStringAttribute ("wavetable")) && mb.getSize() >= sizeof (float) * 16)
+    if (auto* ie = xml->getChildByName ("Instrument"))
+        instrument = instrumentFromXml (*ie);
+    else
     {
-        cyc.resize (mb.getSize() / sizeof (float));
-        std::memcpy (cyc.data(), mb.getData(), cyc.size() * sizeof (float));
-        wavetable = std::make_shared<ps::Wavetable> (cyc);
+        // projects saved before instruments existed: a WaveSynth with the stored table
+        instrument = ps::Instrument();
+        instrument.wavePreset = xml->getIntAttribute ("wavePreset", 0);
+        std::vector<float> cyc;
+        juce::MemoryBlock mb;
+        if (mb.fromBase64Encoding (xml->getStringAttribute ("wavetable")) && mb.getSize() >= sizeof (float) * 16)
+        {
+            cyc.resize (mb.getSize() / sizeof (float));
+            std::memcpy (cyc.data(), mb.getData(), cyc.size() * sizeof (float));
+            instrument.table = std::make_shared<ps::Wavetable> (cyc);
+        }
     }
     comments = xml->getStringAttribute ("comments");
     selection = {};
     changed();
     return true;
+}
+
+// ------------------------------------------------------- instrument xml ----
+static void tableToXml (juce::XmlElement& e, const char* prefix, const std::shared_ptr<const ps::Wavetable>& t, int preset)
+{
+    e.setAttribute (juce::String (prefix) + "Preset", preset);
+    if (preset < 0 && t) e.setAttribute (juce::String (prefix) + "Cycle", encodeFloats (t->cycle()));
+}
+
+static std::shared_ptr<const ps::Wavetable> tableFromXml (const juce::XmlElement& e, const char* prefix, int& preset)
+{
+    preset = e.getIntAttribute (juce::String (prefix) + "Preset", 0);
+    if (preset >= 0 && preset < (int) ps::Wavetable::Preset::NumPresets)
+        return std::make_shared<ps::Wavetable> (ps::Wavetable::preset ((ps::Wavetable::Preset) preset));
+    juce::MemoryBlock mb;
+    if (mb.fromBase64Encoding (e.getStringAttribute (juce::String (prefix) + "Cycle")) && mb.getSize() >= 16 * sizeof (float))
+    {
+        std::vector<float> c (mb.getSize() / sizeof (float));
+        std::memcpy (c.data(), mb.getData(), c.size() * sizeof (float));
+        return std::make_shared<ps::Wavetable> (c);
+    }
+    preset = 0;
+    return std::make_shared<ps::Wavetable>();
+}
+
+std::unique_ptr<juce::XmlElement> Document::instrumentToXml (const ps::Instrument& in)
+{
+    auto e = std::make_unique<juce::XmlElement> ("Instrument");
+    e->setAttribute ("type", (int) in.type);
+    e->setAttribute ("gain", in.gain);
+    e->setAttribute ("attackMs", in.attackMs);
+    e->setAttribute ("releaseMs", in.releaseMs);
+    tableToXml (*e, "wave", in.table, in.wavePreset);
+    e->setAttribute ("grainShape", (int) in.grainShape);
+    e->setAttribute ("formant", in.formant);
+    e->setAttribute ("bandwidth", in.bandwidth);
+    e->setAttribute ("sweepOctaves", in.sweepOctaves);
+    e->setAttribute ("sweepMs", in.sweepMs);
+    e->setAttribute ("mwMode", (int) in.mwMode);
+    e->setAttribute ("modAmount", in.modAmount);
+    e->setAttribute ("abAttackMs", in.abAttackMs);
+    for (auto& o : in.osc)
+    {
+        auto* oe = e->createNewChildElement ("Osc");
+        tableToXml (*oe, "wave", o.table, o.wavePreset);
+        oe->setAttribute ("level", o.level);
+        oe->setAttribute ("ratio", o.ratio);
+        oe->setAttribute ("detune", o.detuneCents);
+    }
+    e->setAttribute ("loopMode", (int) in.loopMode);
+    e->setAttribute ("crossfadeMs", in.crossfadeMs);
+    for (auto& z : in.zones)
+    {
+        if (! z.sample) continue;
+        auto* ze = e->createNewChildElement ("Zone");
+        ze->setAttribute ("root", z.rootNote);
+        ze->setAttribute ("low", z.lowNote);
+        ze->setAttribute ("high", z.highNote);
+        ze->setAttribute ("name", juce::String (z.sample->name));
+        ze->setAttribute ("sampleRate", z.sample->sampleRate);
+        ze->setAttribute ("loopStart", z.sample->loopStart);
+        ze->setAttribute ("loopEnd", z.sample->loopEnd);
+        ze->setAttribute ("left", encodeFloats (z.sample->left));
+        if (z.sample->isStereo()) ze->setAttribute ("right", encodeFloats (z.sample->right));
+    }
+    return e;
+}
+
+ps::Instrument Document::instrumentFromXml (const juce::XmlElement& e)
+{
+    ps::Instrument in;
+    in.type = (ps::InstrumentType) juce::jlimit (0, (int) ps::InstrumentType::NumTypes - 1, e.getIntAttribute ("type"));
+    in.gain = (float) e.getDoubleAttribute ("gain", 1.0);
+    in.attackMs = (float) e.getDoubleAttribute ("attackMs", 0.0);
+    in.releaseMs = (float) e.getDoubleAttribute ("releaseMs", 0.0);
+    in.table = tableFromXml (e, "wave", in.wavePreset);
+    in.grainShape = (ps::GrainShape) juce::jlimit (0, (int) ps::GrainShape::NumShapes - 1, e.getIntAttribute ("grainShape"));
+    in.formant = (float) e.getDoubleAttribute ("formant", 2.0);
+    in.bandwidth = (float) e.getDoubleAttribute ("bandwidth", 0.5);
+    in.sweepOctaves = (float) e.getDoubleAttribute ("sweepOctaves", 0.0);
+    in.sweepMs = (float) e.getDoubleAttribute ("sweepMs", 200.0);
+    in.mwMode = (ps::MultiWaveMode) juce::jlimit (0, (int) ps::MultiWaveMode::NumModes - 1, e.getIntAttribute ("mwMode"));
+    in.modAmount = (float) e.getDoubleAttribute ("modAmount", 0.3);
+    in.abAttackMs = (float) e.getDoubleAttribute ("abAttackMs", 150.0);
+    int k = 0;
+    for (auto* oe : e.getChildWithTagNameIterator ("Osc"))
+    {
+        if (k >= 3) break;
+        auto& o = in.osc[(size_t) k++];
+        o.table = tableFromXml (*oe, "wave", o.wavePreset);
+        o.level = (float) oe->getDoubleAttribute ("level", 1.0);
+        o.ratio = (float) oe->getDoubleAttribute ("ratio", 1.0);
+        o.detuneCents = (float) oe->getDoubleAttribute ("detune", 0.0);
+    }
+    in.loopMode = (ps::LoopMode) juce::jlimit (0, (int) ps::LoopMode::NumModes - 1, e.getIntAttribute ("loopMode"));
+    in.crossfadeMs = (float) e.getDoubleAttribute ("crossfadeMs", 50.0);
+    for (auto* ze : e.getChildWithTagNameIterator ("Zone"))
+    {
+        if ((int) in.zones.size() >= ps::Instrument::maxZones) break;
+        auto d = std::make_shared<ps::SampleData>();
+        d->name = ze->getStringAttribute ("name").toStdString();
+        d->sampleRate = ze->getDoubleAttribute ("sampleRate", 44100.0);
+        d->loopStart = ze->getIntAttribute ("loopStart", -1);
+        d->loopEnd = ze->getIntAttribute ("loopEnd", -1);
+        juce::MemoryBlock mb;
+        if (! mb.fromBase64Encoding (ze->getStringAttribute ("left")) || mb.getSize() < sizeof (float)) continue;
+        d->left.resize (mb.getSize() / sizeof (float));
+        std::memcpy (d->left.data(), mb.getData(), d->left.size() * sizeof (float));
+        if (ze->hasAttribute ("right") && decodeFloats (ze->getStringAttribute ("right"), d->right, d->left.size())) {}
+        else d->right.clear();
+        ps::SampleZone z;
+        z.sample = d;
+        z.rootNote = juce::jlimit (0, 127, ze->getIntAttribute ("root", 60));
+        z.lowNote = juce::jlimit (0, 127, ze->getIntAttribute ("low", 0));
+        z.highNote = juce::jlimit (0, 127, ze->getIntAttribute ("high", 127));
+        in.zones.push_back (z);
+    }
+    return in;
+}
+
+// --------------------------------------------------------------- samples ----
+std::shared_ptr<ps::SampleData> Document::readSample (const juce::File& f, juce::String& error)
+{
+    std::unique_ptr<juce::AudioFormatReader> reader (formats.createReaderFor (f));
+    if (! reader) { error = "Unsupported or unreadable sound file: " + f.getFileName(); return nullptr; }
+    const auto maxLen = (juce::int64) (reader->sampleRate * 60.0);
+    if (reader->lengthInSamples <= 1) { error = f.getFileName() + " is empty"; return nullptr; }
+    const int len = (int) juce::jmin (reader->lengthInSamples, maxLen);
+    juce::AudioBuffer<float> buf ((int) juce::jmin (2u, reader->numChannels), len);
+    reader->read (&buf, 0, len, 0, true, true);
+    auto d = std::make_shared<ps::SampleData>();
+    d->name = f.getFileName().toStdString();
+    d->sampleRate = reader->sampleRate;
+    d->left.assign (buf.getReadPointer (0), buf.getReadPointer (0) + len);
+    if (buf.getNumChannels() > 1) d->right.assign (buf.getReadPointer (1), buf.getReadPointer (1) + len);
+    // embedded loop points (WAV 'smpl' / AIFF markers) for the Natural loop mode
+    auto& md = reader->metadataValues;
+    if (md.getValue ("NumSampleLoops", "0").getIntValue() > 0 || md.containsKey ("Loop0Start"))
+    {
+        int ls = md.getValue ("Loop0Start", "-1").getIntValue(), le = md.getValue ("Loop0End", "-1").getIntValue();
+        if (ls >= 0 && le > ls && le <= len) { d->loopStart = ls; d->loopEnd = le + 1 <= len ? le + 1 : le; }
+    }
+    return d;
+}
+
+bool Document::loadSample (const juce::File& f, int zoneIndex, juce::String& error)
+{
+    auto d = readSample (f, error);
+    if (! d) return false;
+    pushUndo();
+    ps::SampleZone z;
+    z.sample = d;
+    int named = ps::Instrument::noteFromName (d->name);
+    z.rootNote = named >= 0 ? named : 60;
+    if (zoneIndex >= 0 && zoneIndex < (int) instrument.zones.size())
+    {
+        z.lowNote = instrument.zones[(size_t) zoneIndex].lowNote;
+        z.highNote = instrument.zones[(size_t) zoneIndex].highNote;
+        if (named < 0) z.rootNote = instrument.zones[(size_t) zoneIndex].rootNote;
+        instrument.zones[(size_t) zoneIndex] = z;
+    }
+    else if ((int) instrument.zones.size() < ps::Instrument::maxZones)
+        instrument.zones.push_back (z);
+    else { error = "A MultiSampler holds at most 32 samples"; return false; }
+    changed();
+    return true;
+}
+
+int Document::addSamples (const juce::Array<juce::File>& files, juce::String& error)
+{
+    std::vector<ps::SampleZone> added;
+    bool allNamed = true;
+    for (auto& f : files)
+    {
+        if ((int) (instrument.zones.size() + added.size()) >= ps::Instrument::maxZones) { error = "Only the first 32 samples were used"; break; }
+        juce::String e;
+        auto d = readSample (f, e);
+        if (! d) { error = e; continue; }
+        ps::SampleZone z; z.sample = d;
+        z.rootNote = ps::Instrument::noteFromName (d->name);
+        allNamed &= z.rootNote >= 0;
+        added.push_back (z);
+    }
+    if (added.empty()) return 0;
+    pushUndo();
+    if (! allNamed)
+    {
+        // no note names: spread the files over 7 octaves in file order (from C1 = 36)
+        const int n = (int) added.size();
+        for (int i = 0; i < n; ++i)
+            if (added[(size_t) i].rootNote < 0) added[(size_t) i].rootNote = 36 + (int) std::lround ((i + 0.5) * 84.0 / n);
+    }
+    for (auto& z : added) instrument.zones.push_back (z);
+    instrument.autoRanges();
+    changed();
+    return (int) added.size();
 }
 
 bool Document::saveProject (const juce::File& f, juce::String& error)

@@ -272,8 +272,155 @@ static void testVoiceFeatures()
     CHECK (rms (L, 0, 512) == 0.0, "silent after release");
 }
 
+// Energy of a signal near a frequency (Hann window, +-3 bins)
+static double bandEnergy (const std::vector<float>& x, size_t start, size_t len, double sr, double hz)
+{
+    size_t n = 1; while (n < len) n <<= 1;
+    std::vector<std::complex<double>> b (n);
+    for (size_t i = 0; i < len; ++i) b[i] = (start + i < x.size() ? x[start + i] : 0.0) * (0.5 - 0.5 * std::cos (2 * M_PI * i / (len - 1)));
+    fft (b);
+    size_t k = (size_t) std::lround (hz * n / sr);
+    double m = 0;
+    for (size_t j = k - 3; j <= k + 3; ++j) m = std::max (m, std::abs (b[j]));
+    return m;
+}
+
+static std::shared_ptr<SampleData> sineSample (double hz, double sr, double seconds, float amp = 0.8f)
+{
+    auto d = std::make_shared<SampleData>();
+    d->sampleRate = sr;
+    d->left.resize ((size_t) (seconds * sr));
+    for (size_t i = 0; i < d->left.size(); ++i) d->left[i] = amp * (float) std::sin (2 * M_PI * hz * i / sr);
+    return d;
+}
+
+static void testInstruments()
+{
+    const double sr = 44100;
+    Tuning t; TimeBase tb; tb.spp = 1000;
+    auto toneCanvas = [] (int row, int x0 = 0, int x1 = 64)
+    {
+        Canvas cv (64, 72, false);
+        for (int x = x0; x < x1; ++x) cv.active().r.at (x, cv.rowToY (row)) = cv.active().g.at (x, cv.rowToY (row)) = 1.0f;
+        return cv;
+    };
+    auto render = [&] (const Canvas& cv, std::shared_ptr<Instrument> inst, std::vector<float>& L, std::vector<float>& R)
+    {
+        auto score = Score::build (cv, t, tb, std::shared_ptr<const Instrument> (inst));
+        renderScore (score, sr, PhaseMode::None, 1.0f, 4.0f, L, R);
+    };
+    std::vector<float> L, R;
+
+    // GrainSynth: 220 Hz note, formant 4 -> strongest partial near 880 Hz, harmonics of 220 only
+    {
+        auto g = std::make_shared<Instrument>();
+        g->type = InstrumentType::GrainSynth; g->formant = 4.0f; g->bandwidth = 0.6f;
+        render (toneCanvas (24), g, L, R);
+        double f = peakHz (L, 8000, 32768, sr);
+        CHECK (near (f, 880.0, 3.0), "grain formant peak %f", f);
+        CHECK (bandEnergy (L, 8000, 32768, sr, 660) > 20 * bandEnergy (L, 8000, 32768, sr, 770), "grain spectrum is harmonic (220 Hz lines)");
+        // formant follows the parameter
+        g->formant = 2.0f; render (toneCanvas (24), g, L, R);
+        CHECK (near (peakHz (L, 8000, 32768, sr), 440.0, 3.0), "grain formant 2 -> 440");
+    }
+
+    // MultiWave
+    {
+        auto m = std::make_shared<Instrument>();
+        m->type = InstrumentType::MultiWave;
+        m->mwMode = MultiWaveMode::Parallel;
+        m->osc[0].level = 0.3f; m->osc[1].level = 1.0f; m->osc[2].level = 0.0f;
+        m->osc[1].table = std::make_shared<Wavetable>(); m->osc[1].ratio = 2.0f;   // B = sine an octave up
+        render (toneCanvas (36), m, L, R);
+        CHECK (near (peakHz (L, 8000, 32768, sr), 880.0, 2.0), "multiwave parallel: louder osc B at 200%%");
+        // FM: sine carrier B at 440 modulated by A at 440 -> sidebands at 880, 1320
+        m->mwMode = MultiWaveMode::FM; m->osc[0].level = 1.0f; m->osc[1].ratio = 1.0f; m->modAmount = 0.0f;
+        render (toneCanvas (36), m, L, R);
+        double plain880 = bandEnergy (L, 8000, 32768, sr, 880);
+        m->modAmount = 0.5f;
+        render (toneCanvas (36), m, L, R);
+        double fm880 = bandEnergy (L, 8000, 32768, sr, 880);
+        CHECK (fm880 > 50 * std::max (plain880, 1e-3), "FM creates sidebands %g vs %g", fm880, plain880);
+        // every mode renders finite, non-silent audio
+        bool ok = true;
+        for (int mode = 0; mode < (int) MultiWaveMode::NumModes; ++mode)
+        {
+            m->mwMode = (MultiWaveMode) mode; m->osc[2].level = 0.7f;
+            render (toneCanvas (36), m, L, R);
+            double e = rms (L, 5000, 60000);
+            for (float v : L) ok &= std::isfinite (v);
+            if (! (e > 0.01)) { ok = false; std::printf ("  mode %s silent\n", multiWaveModeName ((MultiWaveMode) mode)); }
+        }
+        CHECK (ok, "all MultiWave modes produce sound");
+    }
+
+    // Sampler: a 220 Hz sine recorded with base pitch A2 (MIDI 57)
+    {
+        auto s = std::make_shared<Instrument>();
+        s->type = InstrumentType::Sampler;
+        SampleZone z; z.sample = sineSample (220.0, 48000.0, 0.5); z.rootNote = 57;
+        s->zones.push_back (z);
+        render (toneCanvas (36), s, L, R);           // row 36 = 440 Hz -> sample plays an octave up
+        CHECK (near (peakHz (L, 1000, 8192, sr), 440.0, 2.0), "sampler pitched to row %f", peakHz (L, 1000, 8192, sr));
+        // one shot: 0.5 s sample at double speed ends after ~0.25 s although the pixel is 1.45 s long
+        CHECK (rms (L, 1000, 10000) > 0.3 && rms (L, 12500, 60000) < 1e-4, "one-shot sample stops at its end");
+        s->loopMode = LoopMode::Normal;
+        render (toneCanvas (36), s, L, R);
+        CHECK (rms (L, 30000, 60000) > 0.3, "looped sample sustains");
+        s->loopMode = LoopMode::Crossfaded;
+        render (toneCanvas (36), s, L, R);
+        CHECK (rms (L, 30000, 60000) > 0.3 && near (peakHz (L, 30000, 16384, sr), 440.0, 2.0), "crossfaded loop sustains at pitch");
+        // retrigger: two separate notes on the same row each restart the sample
+        s->loopMode = LoopMode::None;
+        Canvas two (64, 72, false);
+        for (int x : { 0, 1, 2, 40, 41, 42 }) two.active().r.at (x, two.rowToY (36)) = two.active().g.at (two.rowToY (36), 0) = 1.0f;
+        for (int x : { 0, 1, 2, 40, 41, 42 }) two.active().g.at (x, two.rowToY (36)) = 1.0f;
+        render (two, s, L, R);
+        CHECK (rms (L, 100, 2900) > 0.3 && rms (L, 40100, 42900) > 0.3 && rms (L, 20000, 39000) < 1e-4, "each note start retriggers the sample");
+        // Natural loop uses file loop points
+        auto nat = std::make_shared<SampleData> (*sineSample (220.0, 48000.0, 0.5));
+        nat->loopStart = 12000; nat->loopEnd = 12000 + 218 * 30;   // ~30 whole cycles
+        s->zones[0].sample = nat; s->loopMode = LoopMode::Natural;
+        render (toneCanvas (36), s, L, R);
+        CHECK (rms (L, 30000, 60000) > 0.3, "natural loop sustains");
+    }
+
+    // MultiSampler: low zone = 220 Hz sine (root A2), high zone = 1000 Hz sine (root C4 = 72) from note 60 up
+    {
+        auto m = std::make_shared<Instrument>();
+        m->type = InstrumentType::MultiSampler; m->loopMode = LoopMode::Normal;
+        SampleZone lo; lo.sample = sineSample (220.0, 44100.0, 1.0); lo.rootNote = 57;
+        SampleZone hi; hi.sample = sineSample (1000.0, 44100.0, 1.0); hi.rootNote = 72;
+        m->zones = { lo, hi };
+        m->autoRanges();
+        CHECK (m->zones[0].highNote == 64 && m->zones[1].lowNote == 65, "auto ranges split between roots (%d / %d)", m->zones[0].highNote, m->zones[1].lowNote);
+        CHECK (m->zoneForNote (40) == 0 && m->zoneForNote (100) == 1, "zone lookup");
+        render (toneCanvas (24), m, L, R);   // 220 Hz, note 57 -> low zone at root -> 220 Hz
+        CHECK (near (peakHz (L, 8000, 16384, sr), 220.0, 2.0), "multisampler low zone");
+        render (toneCanvas (39), m, L, R);   // row 39 = C5 523.25 Hz (note 72) -> high zone at its root: 1000 Hz sample
+        CHECK (near (peakHz (L, 8000, 16384, sr), 1000.0, 3.0), "multisampler high zone plays its sample at root");
+    }
+
+    // Attack / release times
+    {
+        auto w = std::make_shared<Instrument>();
+        w->attackMs = 200.0f; w->releaseMs = 300.0f;
+        render (toneCanvas (36, 10, 40), w, L, R);   // note from column 10 to 40 (0.227 s .. 0.907 s)
+        const size_t on = (size_t) (10 * 1000), off = (size_t) (40 * 1000);
+        double early = rms (L, on, on + 2000), late = rms (L, on + 9000, on + 11000);
+        double afterOff = rms (L, off + 6000, off + 8000), gone = rms (L, off + 14000, off + 16000);
+        CHECK (early < 0.25 && late > 0.6 && afterOff > 0.1 && gone < 1e-4, "attack/release %g %g %g %g", early, late, afterOff, gone);
+    }
+
+    // note names in sample file names
+    CHECK (Instrument::noteFromName ("Piano C3.wav") == 60 && Instrument::noteFromName ("bass_F#2.aif") == 54
+           && Instrument::noteFromName ("Strings-A-1.L.wav") == 21 && Instrument::noteFromName ("kick.wav") == -1
+           && Instrument::noteFromName ("Pad Eb4.wav") == 75, "note names from file names");
+}
+
 int main()
 {
+    testInstruments();
     testVoiceFeatures();
     testTuning();
     testSynthesis();
