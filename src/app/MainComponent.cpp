@@ -1,5 +1,6 @@
 #include "MainComponent.h"
 #include "PluginProcessor.h"
+#include "DisplacementPanel.h"
 #if JucePlugin_Build_Standalone
  #include <juce_audio_plugin_client/Standalone/juce_StandaloneFilterWindow.h>
 #endif
@@ -34,6 +35,7 @@ namespace
         mPasteMode = 110,      // + TransferMode
         mSelectAll = 130, mDeselect, mClear, mFill, mContrastUp, mContrastDown, mBrighter, mDarker,
         mProcess = 200,        // + Process
+        mDisplace = 390,
         mKey = 400, mFit = 420, mFilterScale = 450,
         mGridDefault = 500, mGridAddX, mGridOctaves, mGridEcho, mGridEchoOct, mGridClear, mGridFilter, mGridFilterInv,
         mLayerNew = 600, mLayerDup, mLayerMerge, mLayerDel, mLayerGrid, mLayerSelect = 610,
@@ -117,7 +119,10 @@ MainComponent::MainComponent (PictosynthProcessor& p)
     settings.onSoundSettingsChanged = [this] { soundSettingsChanged(); };
     settings.onPictureResized = [this] { fitZoom(); };
     settings.onLoadScl = [this] { loadScl(); };
-    settings.onLayoutChanged = [this] { juce::MessageManager::callAsync ([safe = juce::Component::SafePointer<MainComponent> (this)] { if (safe) safe->resized(); }); };
+    settings.onLayoutChanged = [safe = juce::Component::SafePointer<MainComponent> (this)]   // (MSVC: no `this` in nested captures)
+    {
+        juce::MessageManager::callAsync ([safe] { if (safe != nullptr) safe->resized(); });
+    };
 
     doc.addChangeListener (this);
     setWantsKeyboardFocus (true);
@@ -134,6 +139,7 @@ MainComponent::MainComponent (PictosynthProcessor& p)
 MainComponent::~MainComponent()
 {
     doc.removeChangeListener (this);
+    if (displaceWindow != nullptr) delete displaceWindow.getComponent();
 }
 
 // ---------------------------------------------------------------- layout ----
@@ -439,6 +445,11 @@ juce::PopupMenu MainComponent::getMenuForIndex (int index, const juce::String&)
             for (int i = 0; i < (int) ps::Process::NumProcesses; ++i)
                 if (juce::String (ps::processMenu ((ps::Process) i)) == want)
                     add (mProcess + i, ps::processName ((ps::Process) i));
+            if (index == 2)
+            {
+                m.addSeparator();
+                add (mDisplace, "Displacement Map...");
+            }
             if (index == 4)
             {
                 m.addSeparator();
@@ -524,6 +535,19 @@ void MainComponent::menuItemSelected (int id, int)
 
     switch (id)
     {
+        case mDisplace:
+        {
+            if (displaceWindow != nullptr) { displaceWindow->toFront (true); break; }
+            juce::DialogWindow::LaunchOptions o;
+            o.content.setOwned (new DisplacementPanel (doc));
+            o.dialogTitle = "Displacement Map";
+            o.dialogBackgroundColour = juce::Colour (0xff202328);
+            o.useNativeTitleBar = true;
+            o.resizable = false;
+            o.componentToCentreAround = this;
+            displaceWindow = o.launchAsync();
+            break;
+        }
         case mNew: newPicture(); break;
         case mOpen: openProject(); break;
         case mSave: saveProject (false); break;

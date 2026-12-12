@@ -576,4 +576,124 @@ void filterWithPlane (Layer& L, Rect r, const Plane& p, bool invert)
         } });
 }
 
+// ------------------------------------------------------- displacement ----
+void displacePlane (Plane& P, Rect r, const Plane& map, float ax, float ay, bool aa)
+{
+    r = r.clippedTo (P.w, P.h);
+    if (r.isEmpty() || map.w == 0 || map.h == 0) return;
+    Plane src = P;
+    auto mapAt = [&] (int x, int y)
+    {
+        double u = (x - r.x0 + 0.5) / r.width() * map.w - 0.5;
+        double v = (y - r.y0 + 0.5) / r.height() * map.h - 0.5;
+        int iu = (int) std::floor (u), iv = (int) std::floor (v);
+        double fu = u - iu, fv = v - iv;
+        auto m = [&] (int a, int b) { return (double) map.at (std::clamp (a, 0, map.w - 1), std::clamp (b, 0, map.h - 1)); };
+        return m (iu, iv) * (1 - fu) * (1 - fv) + m (iu + 1, iv) * fu * (1 - fv) + m (iu, iv + 1) * (1 - fu) * fv + m (iu + 1, iv + 1) * fu * fv;
+    };
+    for (int y = r.y0; y < r.y1; ++y)
+        for (int x = r.x0; x < r.x1; ++x)
+        {
+            const double d = (mapAt (x, y) - 0.5) * 2.0;     // -1 .. 1
+            // white (+1): content moves right (later) and up (higher pitch = smaller y)
+            const double sx = x - d * ax, sy = y + d * ay;
+            float v;
+            if (aa)
+            {
+                int ix = (int) std::floor (sx), iy = (int) std::floor (sy);
+                float fx = (float) (sx - ix), fy = (float) (sy - iy);
+                v = src.get (ix, iy) * (1 - fx) * (1 - fy) + src.get (ix + 1, iy) * fx * (1 - fy)
+                  + src.get (ix, iy + 1) * (1 - fx) * fy + src.get (ix + 1, iy + 1) * fx * fy;
+            }
+            else
+                v = src.get ((int) std::lround (sx), (int) std::lround (sy));
+            P.at (x, y) = std::clamp (v, 0.0f, 1.0f);
+        }
+}
+
+void displace (Layer& L, Rect r, const Plane& map, float ax, float ay, bool aa)
+{
+    displacePlane (L.r, r, map, ax, ay, aa);
+    displacePlane (L.g, r, map, ax, ay, aa);
+}
+
+const char* displacementMapName (DisplacementMap m)
+{
+    switch (m)
+    {
+        case DisplacementMap::Vibrato: return "Vibrato (4 cycles along time)";
+        case DisplacementMap::VibratoFast: return "Fast vibrato (16 cycles)";
+        case DisplacementMap::BendUp: return "Pitch bend up (ramp along time)";
+        case DisplacementMap::BendDown: return "Pitch bend down";
+        case DisplacementMap::Strum: return "Strum (delay grows with pitch)";
+        case DisplacementMap::Waves: return "Diagonal waves";
+        case DisplacementMap::Ripple: return "Ripple (radial)";
+        case DisplacementMap::SmoothNoise: return "Smooth noise";
+        case DisplacementMap::RandomSteps: return "Random steps";
+        default: return "?";
+    }
+}
+
+Plane makeDisplacementMap (DisplacementMap m, int w, int h, unsigned seed)
+{
+    Plane p; p.resize (w, h);
+    // value noise on a coarse lattice, smoothly interpolated
+    const int gw = 9, gh = 5;
+    std::vector<float> lattice ((size_t) gw * gh);
+    unsigned st = seed * 2654435761u + 1u;
+    for (auto& v : lattice) { st = st * 1664525u + 1013904223u; v = (float) (st >> 8) / 16777216.0f; }
+    auto noise = [&] (double u, double v)
+    {
+        double x = u * (gw - 1), y = v * (gh - 1);
+        int ix = std::min ((int) x, gw - 2), iy = std::min ((int) y, gh - 2);
+        double fx = x - ix, fy = y - iy;
+        fx = fx * fx * (3 - 2 * fx); fy = fy * fy * (3 - 2 * fy);
+        auto L = [&] (int a, int b) { return (double) lattice[(size_t) (b * gw + a)]; };
+        return L (ix, iy) * (1 - fx) * (1 - fy) + L (ix + 1, iy) * fx * (1 - fy) + L (ix, iy + 1) * (1 - fx) * fy + L (ix + 1, iy + 1) * fx * fy;
+    };
+    for (int y = 0; y < h; ++y)
+        for (int x = 0; x < w; ++x)
+        {
+            const double u = (x + 0.5) / w, v = 1.0 - (y + 0.5) / h;   // v: 0 = bottom (low pitch)
+            double val = 0.5;
+            switch (m)
+            {
+                case DisplacementMap::Vibrato:     val = 0.5 + 0.5 * std::sin (2 * M_PI * 4 * u); break;
+                case DisplacementMap::VibratoFast: val = 0.5 + 0.5 * std::sin (2 * M_PI * 16 * u); break;
+                case DisplacementMap::BendUp:      val = 0.5 + 0.5 * u; break;
+                case DisplacementMap::BendDown:    val = 0.5 - 0.5 * u; break;
+                case DisplacementMap::Strum:       val = 0.5 + 0.5 * v; break;
+                case DisplacementMap::Waves:       val = 0.5 + 0.5 * std::sin (2 * M_PI * (3 * u + 2 * v)); break;
+                case DisplacementMap::Ripple:
+                {
+                    double dx = u - 0.5, dy = (v - 0.5) * h / w, rr = std::sqrt (dx * dx + dy * dy);
+                    val = 0.5 + 0.5 * std::cos (2 * M_PI * 6 * rr) * std::exp (-3 * rr);
+                    break;
+                }
+                case DisplacementMap::SmoothNoise: val = noise (u, v); break;
+                case DisplacementMap::RandomSteps: val = noise (std::floor (u * 8) / 8 + 0.06, std::floor (v * 4) / 4 + 0.1); break;
+                default: break;
+            }
+            p.at (x, y) = (float) std::clamp (val, 0.0, 1.0);
+        }
+    return p;
+}
+
+// ------------------------------------------------------- amplitude map ----
+std::vector<float> amplitudeMapGains (const std::vector<float>& curve, float gain, int rows)
+{
+    std::vector<float> g ((size_t) std::max (0, rows), gain);
+    if (curve.size() < 2 || rows <= 0) return g;
+    for (int r = 0; r < rows; ++r)
+    {
+        double x = rows > 1 ? (double) r / (rows - 1) * (curve.size() - 1) : 0.0;
+        size_t i = std::min ((size_t) x, curve.size() - 2);
+        double f = x - i;
+        double y = curve[i] * (1 - f) + curve[i + 1] * f;
+        double m = y >= 0.5 ? std::pow (2.0, (y - 0.5) * 4.0) : (y / 0.5) * (y / 0.5);   // 0.5 -> x1, 1 -> x4 (+12 dB), 0 -> silent
+        g[(size_t) r] = (float) (m * gain);
+    }
+    return g;
+}
+
 } // namespace ps

@@ -418,8 +418,62 @@ static void testInstruments()
            && Instrument::noteFromName ("Pad Eb4.wav") == 75, "note names from file names");
 }
 
+static void testDisplacementAndAmpMap()
+{
+    Canvas cv (32, 40, false);
+    auto& L = cv.active();
+    for (int x = 0; x < 32; ++x) L.r.at (x, 20) = L.g.at (x, 20) = 1.0f;
+    Rect all { 0, 0, 32, 40 };
+    Plane grey; grey.resize (4, 4); std::fill (grey.d.begin(), grey.d.end(), 0.5f);
+    Plane white = grey; std::fill (white.d.begin(), white.d.end(), 1.0f);
+    Plane black = grey; std::fill (black.d.begin(), black.d.end(), 0.0f);
+
+    Layer a = L; displace (a, all, grey, 5, 5, true);
+    CHECK (a.r.d == L.r.d, "grey map leaves the picture unchanged");
+    Layer b = L; displace (b, all, white, 0, 3, false);
+    CHECK (b.r.at (10, 17) == 1.0f && b.r.at (10, 20) == 0.0f, "white moves content up (higher pitch)");
+    Layer c = L; displace (c, all, black, 0, 3, false);
+    CHECK (c.r.at (10, 23) == 1.0f, "black moves content down");
+    // a vertical line moved right (later) by white with amountX
+    Layer v; v.resize (32, 40); for (int y = 0; y < 40; ++y) v.r.at (8, y) = v.g.at (8, y) = 1.0f;
+    displace (v, all, white, 4, 0, false);
+    CHECK (v.r.at (12, 10) == 1.0f && v.r.at (8, 10) == 0.0f, "white moves content later in time");
+    // anti-aliased half-pixel shift spreads the line over two rows
+    Layer h = L; displace (h, all, white, 0, 0.5f, true);
+    CHECK (near (h.r.at (10, 20), 0.5, 1e-5) && near (h.r.at (10, 19), 0.5, 1e-5), "anti-aliased displacement is smooth");
+    // vibrato map bends a held note up and down
+    Layer vib = L; displace (vib, all, makeDisplacementMap (DisplacementMap::Vibrato), 0, 2, false);
+    int ups = 0, downs = 0;
+    for (int x = 0; x < 32; ++x) { if (vib.r.at (x, 18) > 0.5f) ++ups; if (vib.r.at (x, 22) > 0.5f) ++downs; }
+    CHECK (ups > 4 && downs > 4, "vibrato map bends up and down (%d/%d)", ups, downs);
+    for (int m = 0; m < (int) DisplacementMap::NumMaps; ++m)
+    {
+        auto p = makeDisplacementMap ((DisplacementMap) m, 64, 32);
+        float lo = 1, hi = 0; for (float x : p.d) { lo = std::min (lo, x); hi = std::max (hi, x); }
+        CHECK (lo >= 0 && hi <= 1 && hi - lo > 0.2f, "map %s has range", displacementMapName ((DisplacementMap) m));
+    }
+
+    // amplitude map
+    std::vector<float> flat (64, 0.5f);
+    auto g = amplitudeMapGains (flat, 1.0f, 10);
+    CHECK (near (g[0], 1.0, 1e-6) && near (g[9], 1.0, 1e-6), "flat amplitude map = unity");
+    std::vector<float> tilt (64); for (size_t i = 0; i < 64; ++i) tilt[i] = 1.0f - (float) i / 63.0f;   // bottom +12 dB, top silent
+    g = amplitudeMapGains (tilt, 0.5f, 5);
+    CHECK (near (g[0], 2.0, 1e-4) && near (g[4], 0.0, 1e-6) && near (g[2], 0.5, 1e-4), "amplitude map curve and gain (%f %f %f)", g[0], g[2], g[4]);
+    // effect on sound: a row with gain 0 is silent
+    Tuning t; TimeBase tb; tb.spp = 1000;
+    Canvas tone (16, 72, false);
+    for (int x = 0; x < 16; ++x) tone.active().r.at (x, tone.rowToY (36)) = tone.active().g.at (x, tone.rowToY (36)) = 1.0f;
+    std::vector<float> gains (72, 1.0f); gains[36] = 0.0f;
+    auto sc = Score::build (tone, t, tb, std::make_shared<Wavetable>(), &gains);
+    std::vector<float> outL, outR;
+    renderScore (sc, 44100, PhaseMode::None, 1.0f, 4.0f, outL, outR);
+    CHECK (rms (outL, 0, outL.size()) == 0.0, "amplitude map silences a row");
+}
+
 int main()
 {
+    testDisplacementAndAmpMap();
     testInstruments();
     testVoiceFeatures();
     testTuning();

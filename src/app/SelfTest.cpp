@@ -134,6 +134,25 @@ int runSelfTest (const juce::File& dir)
                 "project round trip keeps the instrument and its samples");
     }
 
+    // amplitude map and displacement survive projects; displacement is undoable
+    {
+        Document da;
+        da.canvas = ps::Canvas (32, 72, false);
+        for (int x = 0; x < 32; ++x) da.canvas.layers[0].r.at (x, 30) = da.canvas.layers[0].g.at (x, 30) = 1.0f;
+        for (size_t i = 0; i < 64; ++i) da.ampMapCurve[i] = (float) i / 63.0f;
+        da.ampMapGain = 0.8f;
+        da.applyDisplacement (ps::makeDisplacementMap (ps::DisplacementMap::Vibrato), 0, 3, true);
+        bool bent = da.canvas.layers[0].r.at (30 % 32, 30) < 1.0f || da.canvas.layers[0].r.at (4, 27) > 0.0f;
+        da.undo();
+        expect (bent && da.canvas.layers[0].r.at (4, 30) == 1.0f, "displacement map bends the picture and undoes");
+        auto pf = dir.getChildFile ("ampmap.pxs");
+        da.saveProject (pf, err);
+        Document db; db.loadProject (pf, err);
+        expect (db.ampMapCurve == da.ampMapCurve && std::abs (db.ampMapGain - 0.8f) < 1e-6f && db.ampMapEnabled, "amplitude map saved in the project");
+        auto sc = db.buildScore();
+        expect (sc->rowGain[0] < 0.01f && sc->rowGain[71] > 3.0f, "amplitude map reaches the synth (row gains)");
+    }
+
     // undo / redo
     float before = doc.canvas.layers[0].r.at (100, doc.canvas.rowToY (36));
     doc.applyProcess (ps::Process::OctaveUp);

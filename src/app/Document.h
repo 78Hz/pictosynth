@@ -18,7 +18,12 @@ public:
     ps::Canvas canvas { 512, 96, true };
     ps::Tuning tuning;
     ps::TimeBase timeBase;
-    ps::Instrument instrument;                // what the rows play (WaveSynth, GrainSynth, MultiWave, Sampler, MultiSampler)
+    ps::Instrument instrument;
+
+    // Amplitude Map: gain curve over pixel height (64 points, 0.5 = unchanged) + overall gain (1 = 100%)
+    std::vector<float> ampMapCurve = std::vector<float> (64, 0.5f);
+    float ampMapGain = 1.0f;
+    bool ampMapEnabled = true;                // what the rows play (WaveSynth, GrainSynth, MultiWave, Sampler, MultiSampler)
     ps::PhaseMode phaseMode = ps::PhaseMode::LargeStereo;
     float rampMs = 4.0f;
     float level = 0.25f;
@@ -44,7 +49,8 @@ public:
     std::shared_ptr<ps::Score> buildScore() const;
 
     // Operations
-    void loadDemo();                          // the built-in demo picture
+    void loadDemo();
+    void applyDisplacement (const ps::Plane& map, float amountX, float amountY, bool antiAlias);                          // the built-in demo picture
     void applyProcess (ps::Process p);
     void drawDefaultGrid (bool clearFirst);
     void drawOctavesGrid();

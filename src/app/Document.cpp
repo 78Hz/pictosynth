@@ -51,7 +51,10 @@ bool Document::redo()
 
 std::shared_ptr<ps::Score> Document::buildScore() const
 {
-    return ps::Score::build (canvas, tuning, timeBase, std::make_shared<const ps::Instrument> (instrument));
+    std::vector<float> gains;
+    if (ampMapEnabled) gains = ps::amplitudeMapGains (ampMapCurve, ampMapGain, canvas.height());
+    return ps::Score::build (canvas, tuning, timeBase, std::make_shared<const ps::Instrument> (instrument),
+                             ampMapEnabled ? &gains : nullptr);
 }
 
 // ------------------------------------------------------------ operations ----
@@ -240,6 +243,12 @@ std::unique_ptr<juce::XmlElement> Document::createXml() const
     root.setAttribute ("rampMs", rampMs);
     root.setAttribute ("level", level);
     root.addChildElement (instrumentToXml (instrument).release());
+    {
+        auto* am = root.createNewChildElement ("AmplitudeMap");
+        am->setAttribute ("enabled", ampMapEnabled);
+        am->setAttribute ("gain", ampMapGain);
+        am->setAttribute ("curve", encodeFloats (ampMapCurve));
+    }
     root.setAttribute ("activeLayer", canvas.activeLayer);
     root.setAttribute ("comments", comments);
     for (auto& L : canvas.layers)
@@ -295,6 +304,14 @@ bool Document::restoreFromXml (const juce::XmlElement& xmlRef, juce::String& err
     phaseMode = (ps::PhaseMode) juce::jlimit (0, 4, xml->getIntAttribute ("phaseMode", 4));
     rampMs = (float) xml->getDoubleAttribute ("rampMs", 4.0);
     level = (float) xml->getDoubleAttribute ("level", 0.25);
+    ampMapCurve.assign (64, 0.5f); ampMapGain = 1.0f; ampMapEnabled = true;
+    if (auto* am = xml->getChildByName ("AmplitudeMap"))
+    {
+        ampMapEnabled = am->getBoolAttribute ("enabled", true);
+        ampMapGain = (float) am->getDoubleAttribute ("gain", 1.0);
+        std::vector<float> curve;
+        if (decodeFloats (am->getStringAttribute ("curve"), curve, 64)) ampMapCurve = curve;
+    }
     if (auto* ie = xml->getChildByName ("Instrument"))
         instrument = instrumentFromXml (*ie);
     else
@@ -707,5 +724,18 @@ void Document::loadDemo()
     file = juce::File();
     level = 0.25f;
     rampMs = 4.0f;
+    changed();
+}
+
+void Document::applyDisplacement (const ps::Plane& map, float ax, float ay, bool aa)
+{
+    pushUndo();
+    if (auto* L = activeLayerPtr())
+    {
+        ps::displace (*L, targetRect(), map, ax, ay, aa);
+        if (! canvas.isStereo()) L->g = L->r;
+    }
+    else
+        ps::displacePlane (canvas.grid, targetRect(), map, ax, ay, aa);
     changed();
 }

@@ -59,4 +59,21 @@ void fitToScale (Layer& layer, Rect r, const Tuning& t, const std::vector<int>& 
                  int key, bool fit);
 void filterWithPlane (Layer& layer, Rect r, const Plane& p, bool invert);   // multiply
 
+// ---- Displacement maps
+// The map (any size) is stretched over the rectangle. Grey (0.5) leaves pixels where
+// they are; white moves content up in pitch / later in time by amountY / amountX
+// pixels, black moves it the opposite way. antiAlias = bilinear (smooth bends),
+// otherwise nearest pixel (lines break at edges of the map).
+void displace (Layer& layer, Rect r, const Plane& map, float amountX, float amountY, bool antiAlias);
+void displacePlane (Plane& p, Rect r, const Plane& map, float amountX, float amountY, bool antiAlias);
+
+enum class DisplacementMap { Vibrato, VibratoFast, BendUp, BendDown, Strum, Waves, Ripple, SmoothNoise, RandomSteps, NumMaps };
+const char* displacementMapName (DisplacementMap m);
+Plane makeDisplacementMap (DisplacementMap m, int w = 256, int h = 128, unsigned seed = 7);
+
+// ---- Amplitude map
+// curve: values 0..1 sampled evenly over pixel height (first = bottom row, last = top row);
+// 0.5 = unchanged, 1 = +12 dB, 0 = silent. gain: overall factor (1 = 100% = 0 dB).
+std::vector<float> amplitudeMapGains (const std::vector<float>& curve, float gain, int rows);
+
 } // namespace ps

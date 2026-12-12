@@ -91,8 +91,8 @@ Everything ends up in `build/Pictosynth_artefacts/Release/<Format>/`.
 
 ### Tests
 
-- `core_tests`: 87 checks on the engine (pitch, amplitude, panning, timing, aliasing, analysis, brushes, MIDI transposition, tempo override, release, every instrument type).
-- `Pictosynth --selftest <dir>`: 31 checks on the app and the plug-in processor (projects, files, undo, live edits on the audio thread, MIDI polyphony, host sync with a simulated DAW playhead, state round trip).
+- `core_tests`: 105 checks on the engine (pitch, amplitude, panning, timing, aliasing, analysis, brushes, MIDI transposition, tempo override, release, every instrument type).
+- `Pictosynth --selftest <dir>`: 34 checks on the app and the plug-in processor (projects, files, undo, live edits on the audio thread, MIDI polyphony, host sync with a simulated DAW playhead, state round trip).
 - `pictosynth_host_test <plugin> [state]`: a minimal DAW that loads the built **VST3 / LV2 / AU** through JUCE's hosting code. It checks the parameters, MIDI playback pitch, transposition, automation, state, a sample-rate change and the editor.
 - `pictosynth_clap_test <plugin.clap> <state>`: a minimal **CLAP** host written against the CLAP headers.
 - CI runs all of the above on Windows, macOS and Linux, plus Apple's `auval` on the AU.
@@ -152,6 +152,10 @@ Other command-line options: `--demo`, `--open <file>`, `--render <out.wav>`, `--
 - **Edit:** Cut/Copy/Paste, Paste & Combine in any transfer mode, Fill, Contrast ±, Luminance ±. Arrows nudge the selection; Page Up/Down transposes by an octave (with Shift, a fifth).
 - **Grid:** Default grid (octave + beat/bar lines), Add beat lines, Octaves grid, Echo current layer (optionally into every octave), Clear, Filter layer with grid or inverse grid.
 
+**Amplitude map and displacement**
+- **Amplitude Map:** a gain curve over pixel height (left = bottom row, right = top row; the middle line = unchanged, top = +12 dB), plus an overall Gain % (100% = 0 dB). Applied to the Image Synth.
+- **Displacement Map** (Process menu): bends the selection with a grey map. Grey = no movement, white moves notes up / later, black down / earlier; the time and pitch amounts are in pixels. Anti-alias gives smooth bends, off gives stepped ones. Maps: vibrato, fast vibrato, pitch bend up/down, strum, waves, ripple, smooth noise, random steps, the grid layer, or any image file.
+
 **Sound to picture**
 - **Analyze Spectrum:** STFT of any WAV/AIFF/FLAC/OGG, mapped into the current tuning and picture width.
 - The picture's duration is set to match the sound, so resynthesis plays at the original speed. Stereo sounds become red/green.
@@ -199,7 +203,7 @@ Each phase is self-contained and builds on the core above.
 
 | Phase | MetaSynth area | Main work |
 |---|---|---|
-| 2 | **Rest of the Image Synth** | ~~Instruments~~ (done). Amplitude Map; displacement maps; Scale XY / Rotate / Offset tools; Remap Colors curves; floating paste with transfer mode; presets library with live switching (`[` `]`); oversampled render. |
+| 2 | **Rest of the Image Synth** | ~~Instruments, Amplitude Map, displacement maps~~ (done). Scale XY / Rotate / Offset tools; Remap Colors curves; floating paste with transfer mode; presets library with live switching (`[` `]`); oversampled render. |
 | 3 | **Sample Editor + Image Filter** | Waveform editor (select, zoom, fades, crossfades, normalise). The image as a time-varying stereo FFT filter bank (pixel = band gain, 50% = 0 dB); batch processing. |
 | 4 | **Effects Room** | ~25 envelope-driven effects: pitch/time, convolution, waveshaper, echoes, reverb, resonator, harmonics, granular, shuffler, VFT, chorus/phaser/flanger, dynamics, EQ, filters, ring mod. |
 | 5 | **Spectrum Synth** | Analysis into partial events (amplitude/frequency/phase), event interpolation modes, harmonic brushes, formant filters, rendering to multisamples. |

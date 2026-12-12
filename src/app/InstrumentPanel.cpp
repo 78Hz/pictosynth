@@ -214,9 +214,9 @@ void InstrumentPanel::chooseSamples (bool multi, int replaceZone)
 {
     chooser = std::make_unique<juce::FileChooser> (multi ? "Add samples (note names in file names set their pitch)" : "Load sample",
                                                    juce::File(), doc.formats.getWildcardForAllFormats());
-    auto flags = juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles
+    auto chooserFlags = juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles
                | (multi ? juce::FileBrowserComponent::canSelectMultipleItems : 0);
-    chooser->launchAsync (flags, [this, multi, replaceZone] (const juce::FileChooser& fc)
+    chooser->launchAsync (chooserFlags, [this, multi, replaceZone] (const juce::FileChooser& fc)
     {
         juce::String err;
         auto files = fc.getResults();

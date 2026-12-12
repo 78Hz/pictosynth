@@ -20,6 +20,24 @@ private:
     juce::Point<float> last;
 };
 
+// -------------------------------------------------------- amplitude map ----
+// x = pixel height (left = bottom row, right = top row), y = gain (middle = unchanged)
+class AmplitudeMapEditor : public juce::Component, public juce::SettableTooltipClient
+{
+public:
+    std::function<void (const std::vector<float>&)> onEdited;
+    void setCurve (const std::vector<float>& c) { curve = c; repaint(); }
+    void paint (juce::Graphics&) override;
+    void mouseDown (const juce::MouseEvent&) override;
+    void mouseDrag (const juce::MouseEvent&) override;
+    void mouseUp (const juce::MouseEvent&) override;
+    void mouseDoubleClick (const juce::MouseEvent&) override;
+private:
+    void drawAt (juce::Point<float> p);
+    std::vector<float> curve = std::vector<float> (64, 0.5f);
+    juce::Point<float> last;
+};
+
 // -------------------------------------------------------------- helpers ----
 struct LabeledSlider : public juce::Component
 {
@@ -88,6 +106,10 @@ private:
     LabeledSlider bpm { "BPM", 10, 600, 0.01 }, ppb { "Px/beat", 1, 256, 1 }, bpmBeats { "Beats/bar", 1, 16, 1 },
                   spp { "SPP", 1, 100000, 0.01 }, duration { "Seconds", 0.05, 900, 0.001 };
     std::unique_ptr<InstrumentPanel> instrumentPanel;
+    AmplitudeMapEditor ampMap;
+    juce::ToggleButton ampMapOn { "On" };
+    juce::TextButton ampMapFlat { "Flat" }, ampMapTilt { "Tilt" };
+    LabeledSlider ampGain { "Gain %", 0, 400, 1 };
     int lastIdealHeight = -1;
     int layout (bool apply);
     LabeledSlider ramp { "Declick ms", 0.1, 50, 0.1 }, level { "Level", 0.01, 1, 0.01 },

@@ -49,6 +49,58 @@ void WavetableEditor::mouseDown (const juce::MouseEvent& e) { last = e.position;
 void WavetableEditor::mouseDrag (const juce::MouseEvent& e) { drawAt (e.position); }
 void WavetableEditor::mouseUp (const juce::MouseEvent&) { if (onEdited) onEdited (cycle); }
 
+// ========================================================= Amplitude map ====
+void AmplitudeMapEditor::paint (juce::Graphics& g)
+{
+    auto b = getLocalBounds().toFloat();
+    g.setColour (juce::Colour (0xff111316)); g.fillRect (b);
+    g.setColour (juce::Colours::white.withAlpha (0.18f));
+    g.drawHorizontalLine ((int) b.getCentreY(), b.getX(), b.getRight());
+    g.setFont (juce::FontOptions (10.0f));
+    g.setColour (juce::Colours::grey);
+    g.drawText ("+12 dB", 3, 1, 60, 12, juce::Justification::left);
+    g.drawText ("low pixels", 3, getHeight() - 13, 80, 12, juce::Justification::left);
+    g.drawText ("high pixels", getWidth() - 83, getHeight() - 13, 80, 12, juce::Justification::right);
+    juce::Path p;
+    for (size_t i = 0; i < curve.size(); ++i)
+    {
+        float x = b.getWidth() * (float) i / (float) (curve.size() - 1);
+        float y = b.getBottom() - curve[i] * b.getHeight();
+        if (i == 0) p.startNewSubPath (x, y); else p.lineTo (x, y);
+    }
+    g.setColour (juce::Colours::limegreen);
+    g.strokePath (p, juce::PathStrokeType (1.5f));
+    g.setColour (juce::Colours::grey); g.drawRect (b, 1.0f);
+}
+
+void AmplitudeMapEditor::drawAt (juce::Point<float> p)
+{
+    const float W = (float) getWidth(), H = (float) getHeight();
+    auto setAt = [&] (float x, float y)
+    {
+        int i = juce::jlimit (0, (int) curve.size() - 1, juce::roundToInt (x / W * (float) (curve.size() - 1)));
+        curve[(size_t) i] = juce::jlimit (0.0f, 1.0f, 1.0f - y / H);
+    };
+    float steps = std::max (1.0f, std::abs (p.x - last.x));
+    for (float s = 0; s <= steps; s += 1.0f)
+    {
+        float t = s / steps;
+        setAt (last.x + (p.x - last.x) * t, last.y + (p.y - last.y) * t);
+    }
+    last = p;
+    repaint();
+}
+
+void AmplitudeMapEditor::mouseDown (const juce::MouseEvent& e) { last = e.position; drawAt (e.position); }
+void AmplitudeMapEditor::mouseDrag (const juce::MouseEvent& e) { drawAt (e.position); }
+void AmplitudeMapEditor::mouseUp (const juce::MouseEvent&) { if (onEdited) onEdited (curve); }
+void AmplitudeMapEditor::mouseDoubleClick (const juce::MouseEvent&)
+{
+    std::fill (curve.begin(), curve.end(), 0.5f);
+    repaint();
+    if (onEdited) onEdited (curve);
+}
+
 // ============================================================== helpers ====
 LabeledSlider::LabeledSlider (const juce::String& name, double lo, double hi, double step)
 {
@@ -282,6 +334,21 @@ SettingsPanel::SettingsPanel (Document& d, juce::AudioProcessorValueTreeState& p
     duration.slider.onValueChange = [this] { tempoEdited (4); };
     for (auto* s : { &bpm, &spp, &duration }) s->slider.setSkewFactorFromMidPoint (s == &bpm ? 120.0 : s == &spp ? 1000.0 : 10.0);
 
+    ampMap.onEdited = [this] (const std::vector<float>& c) { doc.ampMapCurve = c; if (onSoundSettingsChanged) onSoundSettingsChanged(); };
+    ampMap.setTooltip ("Gain over pixel height: draw to boost or cut; double-click to reset");
+    ampMapOn.onClick = [this] { if (! updating) { doc.ampMapEnabled = ampMapOn.getToggleState(); if (onSoundSettingsChanged) onSoundSettingsChanged(); } };
+    ampMapFlat.onClick = [this] { doc.ampMapCurve.assign (64, 0.5f); ampMap.setCurve (doc.ampMapCurve); if (onSoundSettingsChanged) onSoundSettingsChanged(); };
+    ampMapTilt.setTooltip ("Roll off high pixels (useful with harmonic tunings)");
+    ampMapTilt.onClick = [this]
+    {
+        for (size_t i = 0; i < 64; ++i) doc.ampMapCurve[i] = 0.5f - 0.35f * (float) i / 63.0f;
+        ampMap.setCurve (doc.ampMapCurve);
+        if (onSoundSettingsChanged) onSoundSettingsChanged();
+    };
+    ampGain.slider.setSkewFactorFromMidPoint (100.0);
+    ampGain.slider.onValueChange = [this] { if (! updating) { doc.ampMapGain = (float) (ampGain.slider.getValue() / 100.0); if (onSoundSettingsChanged) onSoundSettingsChanged(); } };
+    for (juce::Component* c : std::initializer_list<juce::Component*> { &ampMap, &ampMapOn, &ampMapFlat, &ampMapTilt, &ampGain }) addAndMakeVisible (c);
+
     instrumentPanel = std::make_unique<InstrumentPanel> (doc);
     instrumentPanel->onChanged = [this] { if (onSoundSettingsChanged) onSoundSettingsChanged(); };
     instrumentPanel->onLayoutChanged = [this] { if (onLayoutChanged) onLayoutChanged(); resized(); };
@@ -343,6 +410,9 @@ void SettingsPanel::refresh()
     bpmBeats.slider.setValue (tb.beatsPerMeasure, juce::dontSendNotification);
     spp.slider.setValue (tb.spp, juce::dontSendNotification);
     duration.slider.setValue (tb.secondsForWidth (doc.canvas.width()), juce::dontSendNotification);
+    ampMap.setCurve (doc.ampMapCurve);
+    ampMapOn.setToggleState (doc.ampMapEnabled, juce::dontSendNotification);
+    ampGain.slider.setValue (doc.ampMapGain * 100.0, juce::dontSendNotification);
     updating = false;
     instrumentPanel->refresh();
     if (const int ideal = getIdealHeight(); ideal != lastIdealHeight) { lastIdealHeight = ideal; if (onLayoutChanged) onLayoutChanged(); }
@@ -353,8 +423,8 @@ void SettingsPanel::paint (juce::Graphics& g)
     g.fillAll (panelBg);
     g.setColour (headerCol);
     g.setFont (juce::FontOptions (12.0f, juce::Font::bold));
-    const char* names[] = { "TUNING SPACE", "PICTURE", "TEMPO / DURATION", "INSTRUMENT", "PLAYBACK (automatable)" };
-    for (int i = 0; i < headerYs.size() && i < 5; ++i)
+    const char* names[] = { "TUNING SPACE", "PICTURE", "TEMPO / DURATION", "INSTRUMENT", "AMPLITUDE MAP", "PLAYBACK (automatable)" };
+    for (int i = 0; i < headerYs.size() && i < 6; ++i)
         g.drawText (names[i], 8, headerYs[i], getWidth() - 16, 16, juce::Justification::left);
 }
 
@@ -395,6 +465,17 @@ int SettingsPanel::layout (bool apply)
     if (apply) instrumentPanel->setBounds (b.withHeight (10));   // width first, then measure
     const int ih = instrumentPanel->getIdealHeight();
     set (*instrumentPanel, b.removeFromTop (ih));
+    b.removeFromTop (8);
+
+    header();
+    row = b.removeFromTop (22);
+    set (ampMapOn, row.removeFromLeft (60));
+    set (ampMapTilt, row.removeFromRight (56)); row.removeFromRight (4);
+    set (ampMapFlat, row.removeFromRight (56));
+    b.removeFromTop (2);
+    set (ampMap, b.removeFromTop (64));
+    b.removeFromTop (2);
+    set (ampGain, b.removeFromTop (24));
     b.removeFromTop (8);
 
     header();

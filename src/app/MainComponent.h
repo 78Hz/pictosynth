@@ -75,6 +75,7 @@ private:
     juce::Label statusLabel, posLabel;
     juce::MenuBarComponent menuBar { this };
     std::unique_ptr<juce::FileChooser> chooser;
+    juce::Component::SafePointer<juce::DialogWindow> displaceWindow;
 
     bool scoreDirty = true;
     int lastRevision = -1;
