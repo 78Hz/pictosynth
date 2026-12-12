@@ -1,0 +1,147 @@
+name: Build
+
+on:
+  push:
+    branches: [ main ]
+    tags: [ 'v*' ]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: write   # needed to publish releases on tags
+
+jobs:
+  build:
+    name: ${{ matrix.name }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: Linux
+            os: ubuntu-24.04
+          - name: Windows
+            os: windows-2022
+          - name: macOS
+            os: macos-14
+
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Install Linux dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ninja-build xvfb \
+            libasound2-dev libjack-jackd2-dev libx11-dev libxrandr-dev libxinerama-dev \
+            libxcursor-dev libxext-dev libxi-dev libxcomposite-dev libxrender-dev \
+            libfreetype-dev libfontconfig1-dev libgl1-mesa-dev
+
+      - name: Install macOS dependencies
+        if: runner.os == 'macOS'
+        run: brew install ninja || true
+
+      - name: Configure
+        shell: bash
+        run: |
+          if [ "$RUNNER_OS" == "Windows" ]; then
+            cmake -S . -B build -G "Visual Studio 17 2022" -A x64
+          elif [ "$RUNNER_OS" == "macOS" ]; then
+            cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_OSX_ARCHITECTURES="arm64;x86_64"
+          else
+            cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
+          fi
+
+      - name: Build
+        run: cmake --build build --config Release --parallel 4
+
+      - name: Locate artefacts
+        id: paths
+        shell: bash
+        run: |
+          A=build/Pictosynth_artefacts/Release
+          echo "art=$A" >> $GITHUB_OUTPUT
+          case "$RUNNER_OS" in
+            Windows)
+              echo "app=$A/Standalone/Pictosynth.exe" >> $GITHUB_OUTPUT
+              echo "host=build/pictosynth_host_test_artefacts/Release/pictosynth_host_test.exe" >> $GITHUB_OUTPUT
+              echo "clap=build/Release/pictosynth_clap_test.exe" >> $GITHUB_OUTPUT
+              echo "core=build/Release/core_tests.exe" >> $GITHUB_OUTPUT ;;
+            macOS)
+              echo "app=$A/Standalone/Pictosynth.app/Contents/MacOS/Pictosynth" >> $GITHUB_OUTPUT
+              echo "host=build/pictosynth_host_test_artefacts/Release/pictosynth_host_test" >> $GITHUB_OUTPUT
+              echo "clap=build/pictosynth_clap_test" >> $GITHUB_OUTPUT
+              echo "core=build/core_tests" >> $GITHUB_OUTPUT ;;
+            *)
+              echo "app=$A/Standalone/Pictosynth" >> $GITHUB_OUTPUT
+              echo "host=build/pictosynth_host_test_artefacts/Release/pictosynth_host_test" >> $GITHUB_OUTPUT
+              echo "clap=build/pictosynth_clap_test" >> $GITHUB_OUTPUT
+              echo "core=build/core_tests" >> $GITHUB_OUTPUT ;;
+          esac
+
+      - name: Core tests
+        shell: bash
+        run: ${{ steps.paths.outputs.core }}
+
+      - name: App self test + plug-in host tests
+        shell: bash
+        run: |
+          RUN=""
+          if [ "$RUNNER_OS" == "Linux" ]; then RUN="xvfb-run -a"; fi
+          A=${{ steps.paths.outputs.art }}
+          set +e
+          $RUN "${{ steps.paths.outputs.app }}" --selftest test-out; st=$?
+          cat test-out/selftest.txt || true
+          $RUN "${{ steps.paths.outputs.app }}" --export-state test-out/demo.state
+          fails=$st
+          for p in "$A/VST3/Pictosynth.vst3" "$A/LV2/Pictosynth.lv2"; do
+            echo "=== $p"; $RUN "${{ steps.paths.outputs.host }}" "$p" test-out/demo.state || fails=1
+          done
+          echo "=== CLAP"; "${{ steps.paths.outputs.clap }}" "$A/CLAP/Pictosynth.clap" test-out/demo.state || fails=1
+          exit $fails
+
+      - name: Validate Audio Unit (auval + host test)
+        if: runner.os == 'macOS'
+        run: |
+          mkdir -p ~/Library/Audio/Plug-Ins/Components
+          cp -R build/Pictosynth_artefacts/Release/AU/Pictosynth.component ~/Library/Audio/Plug-Ins/Components/
+          killall -9 AudioComponentRegistrar || true
+          auval -v aumu Pxs1 Pxsy
+          "${{ steps.paths.outputs.host }}" ~/Library/Audio/Plug-Ins/Components/Pictosynth.component test-out/demo.state
+
+      - name: Package
+        shell: bash
+        run: |
+          A=${{ steps.paths.outputs.art }}
+          OUT=Pictosynth-${{ matrix.name }}
+          mkdir -p "$OUT"
+          case "$RUNNER_OS" in
+            Windows) cp "$A/Standalone/Pictosynth.exe" "$OUT/" ;;
+            macOS)   cp -R "$A/Standalone/Pictosynth.app" "$OUT/"; cp -R "$A/AU/Pictosynth.component" "$OUT/" ;;
+            *)       cp "$A/Standalone/Pictosynth" "$OUT/" ;;
+          esac
+          cp -R "$A/VST3/Pictosynth.vst3" "$A/LV2/Pictosynth.lv2" "$A/CLAP/Pictosynth.clap" "$OUT/"
+          if [ -d "$A/AAX/Pictosynth.aaxplugin" ]; then cp -R "$A/AAX/Pictosynth.aaxplugin" "$OUT/"; fi
+          cp README.md LICENSE THIRD_PARTY_NOTICES.md "$OUT/"
+          if [ "$RUNNER_OS" == "Windows" ]; then 7z a -tzip "$OUT.zip" "$OUT" > /dev/null; else zip -qry "$OUT.zip" "$OUT"; fi
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Pictosynth-${{ matrix.name }}
+          path: Pictosynth-${{ matrix.name }}.zip
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: build
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - uses: softprops/action-gh-release@v2
+        with:
+          files: dist/*.zip
+          generate_release_notes: true

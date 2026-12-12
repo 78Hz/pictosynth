@@ -1,0 +1,6 @@
+[submodule "ext/JUCE"]
+	path = ext/JUCE
+	url = https://github.com/juce-framework/JUCE.git
+[submodule "ext/clap-juce-extensions"]
+	path = ext/clap-juce-extensions
+	url = https://github.com/free-audio/clap-juce-extensions.git

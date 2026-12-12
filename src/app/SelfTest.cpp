@@ -1,0 +1,267 @@
+// `Pictosynth --selftest <dir>`: exercises the document layer and the real-time
+#if defined(__GNUC__)
+ #pragma GCC diagnostic ignored "-Wfloat-equal"
+#endif
+// audio hand-off without a GUI or sound card. Prints PASS/FAIL lines.
+#include <JuceHeader.h>
+#include "Document.h"
+#include "PluginProcessor.h"
+#include "FFT.h"
+#include <thread>
+
+static int fails = 0;
+static juce::String logText;   // also written to <dir>/selftest.txt (Windows GUI apps have no console)
+static void expect (bool ok, const char* what)
+{
+    std::printf ("%s  %s\n", ok ? "PASS" : "FAIL", what);
+    logText << (ok ? "PASS  " : "FAIL  ") << what << "\n";
+    if (! ok) ++fails;
+}
+
+int runSelfTest (const juce::File& dir)
+{
+    dir.createDirectory();
+    juce::String err;
+    Document doc;
+    doc.canvas = ps::Canvas (256, 72, true);
+    auto& L = doc.canvas.layers[0];
+    for (int x = 20; x < 200; ++x) { L.r.at (x, doc.canvas.rowToY (36)) = 0.8f; L.g.at (x, doc.canvas.rowToY (24)) = 0.6f; }
+    doc.canvas.addLayer ("Second");
+    doc.canvas.layers[1].r.at (5, 5) = 0.5f;
+    doc.canvas.grid.at (3, 3) = 0.25f;
+    doc.tuning.setType (ps::TuningType::Quartertones);
+    doc.timeBase.setBpm (90);
+    doc.comments = "self test";
+
+    // project round trip
+    auto proj = dir.getChildFile ("t.pxs");
+    expect (doc.saveProject (proj, err), "save project");
+    Document d2;
+    expect (d2.loadProject (proj, err), "load project");
+    bool same = d2.canvas.width() == 256 && d2.canvas.height() == 72 && d2.canvas.layers.size() == 2
+             && d2.canvas.layers[0].r.d == doc.canvas.layers[0].r.d && d2.canvas.layers[0].g.d == doc.canvas.layers[0].g.d
+             && d2.canvas.layers[1].name == "Second" && d2.canvas.grid.at (3, 3) == 0.25f
+             && d2.tuning.getType() == ps::TuningType::Quartertones && std::abs (d2.timeBase.bpm() - 90) < 1e-6
+             && d2.comments == "self test";
+    expect (same, "project contents identical after reload");
+
+    // custom tuning survives a round trip
+    ps::Scale s; std::string e2;
+    ps::Tuning::parseScl ("x\n3\n 5/4\n 3/2\n 2/1\n", s, e2);
+    doc.tuning.setCustomScale (s);
+    doc.saveProject (proj, err);
+    Document d3; d3.loadProject (proj, err);
+    expect (d3.tuning.getType() == ps::TuningType::Custom && std::abs (d3.tuning.frequencyForRow (1) - d3.tuning.baseFrequency() * 1.25) < 1e-6,
+            "custom .scl tuning stored in project");
+    doc.tuning.setType (ps::TuningType::Semitones);
+
+    // PNG export / import
+    auto png = dir.getChildFile ("t.png");
+    expect (doc.exportImage (png, err), "export PNG");
+    Document d4; d4.canvas = ps::Canvas (256, 72, true);
+    expect (d4.importImage (png, err), "import PNG");
+    expect (std::abs (d4.canvas.layers[0].r.at (100, d4.canvas.rowToY (36)) - 0.8f) < 0.01f
+            && std::abs (d4.canvas.layers[0].g.at (100, d4.canvas.rowToY (24)) - 0.6f) < 0.01f, "PNG pixels preserved (8-bit)");
+
+    // render -> analyze round trip through real files
+    auto wav = dir.getChildFile ("t.wav");
+    doc.canvas.layers.resize (1);
+    doc.canvas.activeLayer = 0;
+    expect (doc.renderToFile (wav, true, 1, err), "render WAV");
+    auto aif = dir.getChildFile ("t.aif");
+    expect (doc.renderToFile (aif, true, 2, err), "render AIFF x2 loops");
+    std::unique_ptr<juce::AudioFormatReader> rd (doc.formats.createReaderFor (wav));
+    expect (rd && rd->numChannels == 2 && std::abs ((double) rd->lengthInSamples / 44100.0 - doc.timeBase.secondsForWidth (256)) < 0.05,
+            "WAV has expected channels and duration");
+    std::unique_ptr<juce::AudioFormatReader> ra (doc.formats.createReaderFor (aif));
+    expect (ra && std::abs ((double) ra->lengthInSamples / (double) rd->lengthInSamples - 2.0) < 0.02, "AIFF loop length doubled");
+
+    Document d5; d5.canvas = ps::Canvas (256, 72, true);
+    expect (d5.analyzeSoundFile (wav, false, err), "analyze WAV");
+    const auto& A = d5.canvas.layers[0];
+    float l440 = A.r.at (100, d5.canvas.rowToY (36)), r440 = A.g.at (100, d5.canvas.rowToY (36));
+    float r220 = A.g.at (100, d5.canvas.rowToY (24)), l220 = A.r.at (100, d5.canvas.rowToY (24));
+    std::printf ("      analysis: 440 L %.2f R %.2f | 220 L %.2f R %.2f\n", l440, r440, l220, r220);
+    expect (l440 > 0.3f && r440 < 0.05f && r220 > 0.2f && l220 < 0.05f, "analysis recovers pitch, time and pan");
+    expect (d5.analyzeSoundFile (wav, true, err) && d5.canvas.grid.at (100, d5.canvas.rowToY (36)) > 0.3f, "analyze into grid layer");
+
+    // undo / redo
+    float before = doc.canvas.layers[0].r.at (100, doc.canvas.rowToY (36));
+    doc.applyProcess (ps::Process::OctaveUp);
+    float moved = doc.canvas.layers[0].r.at (100, doc.canvas.rowToY (48));
+    doc.undo();
+    float back = doc.canvas.layers[0].r.at (100, doc.canvas.rowToY (36));
+    doc.redo();
+    expect (moved == before && back == before && doc.canvas.layers[0].r.at (100, doc.canvas.rowToY (48)) == before, "process + undo + redo");
+
+    // clipboard
+    doc.selection = { 100, 0, 110, 72 };
+    doc.copySelection();
+    doc.selection = { 0, 0, 10, 72 };
+    doc.paste (ps::TransferMode::Maximum);
+    expect (doc.canvas.layers[0].r.at (5, doc.canvas.rowToY (48)) == before, "copy / paste");
+
+    // ------------------------------------------------ plugin processor ----
+    auto setParam = [] (PictosynthProcessor& p, const char* id, float v)
+    {
+        auto* prm = p.params.getParameter (id);
+        prm->setValueNotifyingHost (prm->convertTo0to1 (v));
+    };
+    auto peakHz = [] (const std::vector<float>& x, double sr)
+    {
+        size_t n = 1; while (n < x.size()) n <<= 1;
+        std::vector<std::complex<double>> b (n);
+        for (size_t i = 0; i < x.size(); ++i) b[i] = x[i] * (0.5 - 0.5 * std::cos (2 * M_PI * i / (x.size() - 1)));
+        ps::fft (b);
+        size_t best = 1; for (size_t k = 1; k < n / 2; ++k) if (std::abs (b[k]) > std::abs (b[best])) best = k;
+        return best * sr / n;
+    };
+    auto makeTone = [] (PictosynthProcessor& p)   // one sustained 440 Hz row (semitones, A2 = 220 -> row 36)
+    {
+        p.doc.canvas = ps::Canvas (128, 72, true);
+        for (int x = 0; x < 128; ++x) { auto& lay = p.doc.canvas.layers[0]; lay.r.at (x, p.doc.canvas.rowToY (36)) = 1.0f; lay.g.at (x, p.doc.canvas.rowToY (36)) = 1.0f; }
+        p.doc.timeBase.pixelsPerBeat = 32; p.doc.timeBase.setBpm (120);
+        p.updateScore();
+    };
+    const double sr = 48000.0;
+    const int bs = 512;
+
+    // 1. threaded: audio thread runs processBlock while the GUI thread edits the picture
+    {
+        PictosynthProcessor p;
+        setParam (p, "mode", 0);
+        makeTone (p);
+        p.prepareToPlay (sr, bs);
+        std::atomic<bool> run { true };
+        std::atomic<double> energy { 0 };
+        std::atomic<int> blocks { 0 };
+        std::thread audioThread ([&]
+        {
+            juce::AudioBuffer<float> buf (2, bs); juce::MidiBuffer midi;
+            while (run)
+            {
+                p.processBlock (buf, midi);
+                energy = energy + buf.getRMSLevel (0, 0, bs);
+                ++blocks;
+                std::this_thread::sleep_for (std::chrono::microseconds (200));
+            }
+        });
+        p.play (0);
+        for (int i = 0; i < 300; ++i)
+        {
+            p.doc.canvas.layers[0].r.at (i % 128, i % 72) = 1.0f;
+            p.updateScore();
+            if (i % 50 == 0) { p.doc.phaseMode = (ps::PhaseMode) (i % 5); p.updateSynthSettings(); }
+            std::this_thread::sleep_for (std::chrono::milliseconds (2));
+        }
+        p.stop();
+        std::this_thread::sleep_for (std::chrono::milliseconds (30));
+        run = false;
+        audioThread.join();
+        std::printf ("      %d blocks, energy %.2f\n", blocks.load(), energy.load());
+        expect (blocks > 100 && energy > 1.0 && ! p.isPlaying(), "processor plays during live edits (threaded), then stops");
+    }
+
+    // 2. MIDI notes: root C3 (60); note 72 plays the picture an octave up; note-off releases
+    {
+        PictosynthProcessor p;
+        setParam (p, "mode", 2); setParam (p, "root", 60); setParam (p, "release", 20); setParam (p, "loop", 1);
+        makeTone (p);
+        p.prepareToPlay (sr, bs);
+        juce::AudioBuffer<float> buf (2, bs);
+        std::vector<float> rec;
+        juce::MidiBuffer midi;
+        midi.addEvent (juce::MidiMessage::noteOn (1, 72, (juce::uint8) 100), 100);
+        p.processBlock (buf, midi);
+        float firstBlockHead = buf.getRMSLevel (0, 0, 100);
+        midi.clear();
+        for (int i = 0; i < 40; ++i) { p.processBlock (buf, midi); rec.insert (rec.end(), buf.getReadPointer (0), buf.getReadPointer (0) + bs); }
+        double f = peakHz (rec, sr);
+        std::printf ("      MIDI note 72 -> %.1f Hz\n", f);
+        expect (firstBlockHead == 0.0f && std::abs (f - 880.0) < 3.0, "MIDI note starts at its sample offset and transposes (+12 st -> 880 Hz)");
+        midi.addEvent (juce::MidiMessage::noteOff (1, 72), 0);
+        p.processBlock (buf, midi); midi.clear();
+        for (int i = 0; i < 4; ++i) p.processBlock (buf, midi);
+        expect (buf.getRMSLevel (0, 0, bs) == 0.0f && ! p.isPlaying(), "note-off releases the voice");
+
+        // polyphony: two notes at once
+        midi.addEvent (juce::MidiMessage::noteOn (1, 60, (juce::uint8) 127), 0);
+        midi.addEvent (juce::MidiMessage::noteOn (1, 67, (juce::uint8) 127), 0);
+        p.processBlock (buf, midi); midi.clear();
+        rec.clear();
+        for (int i = 0; i < 40; ++i) { p.processBlock (buf, midi); rec.insert (rec.end(), buf.getReadPointer (0), buf.getReadPointer (0) + bs); }
+        size_t n = 1; while (n < rec.size()) n <<= 1;
+        std::vector<std::complex<double>> sp (n);
+        for (size_t i = 0; i < rec.size(); ++i) sp[i] = rec[i];
+        ps::fft (sp);
+        auto mag = [&] (double hz) { size_t k = (size_t) std::lround (hz * n / sr); double m = 0; for (size_t j = k - 2; j <= k + 2; ++j) m = std::max (m, std::abs (sp[j])); return m; };
+        double m440 = mag (440), m659 = mag (659.26), m550 = mag (550);
+        expect (m440 > 10 * m550 && m659 > 10 * m550, "two MIDI notes sound together (440 + 659 Hz)");
+    }
+
+    // 3. host sync: the picture follows the host's beat position and tempo
+    {
+        struct FakeHead : juce::AudioPlayHead
+        {
+            double ppq = 0, bpm = 120; bool playing = true;
+            juce::Optional<PositionInfo> getPosition() const override
+            {
+                PositionInfo i; i.setIsPlaying (playing); i.setPpqPosition (ppq); i.setBpm (bpm); return i;
+            }
+        } head;
+        PictosynthProcessor p;
+        setParam (p, "mode", 1); setParam (p, "loop", 1);
+        makeTone (p);
+        p.doc.timeBase.setBpm (60);   // picture's own tempo differs from the host's
+        p.updateScore();
+        p.setPlayHead (&head);
+        p.prepareToPlay (sr, bs);
+        juce::AudioBuffer<float> buf (2, bs); juce::MidiBuffer midi;
+        // host plays from beat 1.5 at 120 BPM: column = 1.5 * 32 = 48
+        head.ppq = 1.5;
+        p.processBlock (buf, midi);
+        double c0 = p.positionColumns();
+        // advance one second of audio = 2 beats at 120 BPM = 64 columns
+        for (int i = 0; i < (int) (sr / bs); ++i)
+        {
+            head.ppq += bs / sr * head.bpm / 60.0;
+            p.processBlock (buf, midi);
+        }
+        double c1 = p.positionColumns();
+        double advanced = std::fmod (c1 - c0 + 128.0, 128.0);
+        std::printf ("      host sync: start col %.1f, advanced %.1f cols in 1 s at 120 BPM\n", c0, advanced);
+        expect (std::abs (c0 - 48.0 - bs / sr * 2 * 32) < 1.0 && std::abs (advanced - 64.0) < 2.0, "host sync follows host position and tempo");
+        // host jumps (relocate) to beat 3 -> column 96
+        head.ppq = 3.0;
+        p.processBlock (buf, midi);
+        expect (std::abs (p.positionColumns() - 96.0 - bs / sr * 64) < 1.0, "host relocation is followed");
+        head.playing = false;
+        for (int i = 0; i < 6; ++i) p.processBlock (buf, midi);
+        expect (buf.getRMSLevel (0, 0, bs) == 0.0f, "host stop silences");
+    }
+
+    // 4. plugin state round trip (picture + parameters)
+    {
+        PictosynthProcessor a;
+        a.doc.loadDemo();
+        setParam (a, "transpose", 7); setParam (a, "voices", 6); setParam (a, "mode", 1);
+        a.editorWidth = 1111;
+        juce::MemoryBlock state;
+        a.getStateInformation (state);
+        PictosynthProcessor b;
+        b.setStateInformation (state.getData(), (int) state.getSize());
+        bool sameState = b.doc.canvas.layers[0].r.d == a.doc.canvas.layers[0].r.d
+                 && (int) b.params.getRawParameterValue ("transpose")->load() == 7
+                 && (int) b.params.getRawParameterValue ("voices")->load() == 6
+                 && b.getMode() == PictosynthProcessor::Mode::HostSync && b.editorWidth == 1111;
+        std::printf ("      state size %zu bytes\n", state.getSize());
+        expect (sameState, "plugin state round trip (picture, parameters, editor size)");
+        b.setStateInformation ("garbage!", 8);
+        expect (b.doc.canvas.width() == 512, "corrupt state is ignored safely");
+    }
+
+    std::printf ("%s (%d failures)\n", fails ? "SELFTEST FAILED" : "SELFTEST OK", fails);
+    logText << (fails ? "SELFTEST FAILED" : "SELFTEST OK") << " (" << fails << " failures)\n";
+    dir.getChildFile ("selftest.txt").replaceWithText (logText);
+    return fails ? 1 : 0;
+}

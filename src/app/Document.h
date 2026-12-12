@@ -1,0 +1,83 @@
+// Application document: the sound picture plus its playback settings,
+// undo history and file I/O.
+#pragma once
+#include <JuceHeader.h>
+#include "Canvas.h"
+#include "Tuning.h"
+#include "ImageSynth.h"
+#include "Wavetable.h"
+#include "Processes.h"
+#include "Painter.h"
+#include "Analyzer.h"
+
+class Document : public juce::ChangeBroadcaster
+{
+public:
+    Document();
+
+    ps::Canvas canvas { 512, 96, true };
+    ps::Tuning tuning;
+    ps::TimeBase timeBase;
+    std::shared_ptr<const ps::Wavetable> wavetable = std::make_shared<ps::Wavetable>();
+    int wavePreset = 0;                       // index into Wavetable::Preset or -1 = custom
+    ps::PhaseMode phaseMode = ps::PhaseMode::LargeStereo;
+    float rampMs = 4.0f;
+    float level = 0.25f;
+    ps::Rect selection { 0, 0, 0, 0 };        // empty = whole picture
+    juce::File file;
+    juce::String comments;
+
+    ps::Rect targetRect() const;              // selection or everything
+    ps::Layer* activeLayerPtr();              // nullptr when the grid layer is active
+
+    // Undo (snapshot based)
+    void pushUndo();
+    bool undo();
+    bool redo();
+    bool canUndo() const { return ! undoStack.empty(); }
+    bool canRedo() const { return ! redoStack.empty(); }
+    void clearHistory() { undoStack.clear(); redoStack.clear(); }
+
+    // Notify listeners that the picture (and therefore the sound) changed.
+    void changed() { ++revision; sendChangeMessage(); }
+    int revision = 0;
+
+    std::shared_ptr<ps::Score> buildScore() const;
+
+    // Operations
+    void loadDemo();                          // the built-in demo picture
+    void applyProcess (ps::Process p);
+    void drawDefaultGrid (bool clearFirst);
+    void drawOctavesGrid();
+    void echoToGrid (bool allOctaves);
+    void resizeCanvas (int w, int h, bool scale);
+    void setStereo (bool s);
+    void setWavetable (const std::vector<float>& cycle, int presetIndex);
+
+    // Clipboard
+    void copySelection();
+    void cutSelection();
+    void paste (ps::TransferMode mode);
+    bool hasClipboard() const { return clipboard.width() > 0; }
+
+    // Serialisation (projects and plugin state)
+    std::unique_ptr<juce::XmlElement> createXml() const;
+    bool restoreFromXml (const juce::XmlElement& xml, juce::String& error, bool undoable);
+
+    // Files
+    bool saveProject (const juce::File& f, juce::String& error);
+    bool loadProject (const juce::File& f, juce::String& error);
+    bool importImage (const juce::File& f, juce::String& error);
+    bool exportImage (const juce::File& f, juce::String& error) const;
+    bool analyzeSoundFile (const juce::File& f, bool toGrid, juce::String& error);
+    bool renderToFile (const juce::File& f, bool normalise, int loops, juce::String& error, double sampleRate = 44100.0);
+    bool loadScl (const juce::File& f, juce::String& error);
+    bool saveScl (const juce::File& f, juce::String& error) const;
+
+    juce::AudioFormatManager formats;
+
+private:
+    struct Snapshot { ps::Canvas canvas; ps::TimeBase tb; };
+    std::vector<Snapshot> undoStack, redoStack;
+    ps::Layer clipboard;
+};
