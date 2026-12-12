@@ -101,6 +101,24 @@ int runSelfTest (const juce::File& dir)
     doc.paste (ps::TransferMode::Maximum);
     expect (doc.canvas.layers[0].r.at (5, doc.canvas.rowToY (48)) == before, "copy / paste");
 
+    // ------------------------------------------- audio device back-ends ----
+    {
+        juce::AudioDeviceManager dm;
+        juce::OwnedArray<juce::AudioIODeviceType> types;
+        dm.createAudioDeviceTypes (types);
+        juce::StringArray names;
+        for (auto* t : types) names.add (t->getTypeName());
+        std::printf ("      audio device types: %s\n", names.joinIntoString (", ").toRawUTF8());
+        logText << "      audio device types: " << names.joinIntoString (", ") << "\n";
+       #if JUCE_WINDOWS
+        expect (names.contains ("ASIO") == (JUCE_ASIO != 0) && names.contains ("Windows Audio"), "Windows standalone offers ASIO and WASAPI");
+       #elif JUCE_MAC
+        expect (names.contains ("CoreAudio"), "macOS standalone offers CoreAudio");
+       #elif JUCE_LINUX
+        expect (names.contains ("ALSA") && names.contains ("JACK") == (JUCE_JACK != 0), "Linux standalone offers ALSA and JACK");
+       #endif
+    }
+
     // ------------------------------------------------ plugin processor ----
     auto setParam = [] (PictosynthProcessor& p, const char* id, float v)
     {

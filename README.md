@@ -92,7 +92,7 @@ Everything ends up in `build/Pictosynth_artefacts/Release/<Format>/`.
 ### Tests
 
 - `core_tests`: 69 checks on the engine (pitch, amplitude, panning, timing, aliasing, analysis, brushes, MIDI transposition, tempo override, release).
-- `Pictosynth --selftest <dir>`: 25 checks on the app and the plug-in processor (projects, files, undo, live edits on the audio thread, MIDI polyphony, host sync with a simulated DAW playhead, state round trip).
+- `Pictosynth --selftest <dir>`: 26 checks on the app and the plug-in processor (projects, files, undo, live edits on the audio thread, MIDI polyphony, host sync with a simulated DAW playhead, state round trip).
 - `pictosynth_host_test <plugin> [state]`: a minimal DAW that loads the built **VST3 / LV2 / AU** through JUCE's hosting code. It checks the parameters, MIDI playback pitch, transposition, automation, state, a sample-rate change and the editor.
 - `pictosynth_clap_test <plugin.clap> <state>`: a minimal **CLAP** host written against the CLAP headers.
 - CI runs all of the above on Windows, macOS and Linux, plus Apple's `auval` on the AU.
