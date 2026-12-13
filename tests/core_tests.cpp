@@ -6,10 +6,12 @@
 #include "../src/core/Processes.h"
 #include "../src/core/Painter.h"
 #include "../src/core/FFT.h"
+#include "../src/core/ImageFilter.h"
 #include <cstdio>
 #include <cmath>
 #include <vector>
 #include <string>
+#include <random>
 
 using namespace ps;
 
@@ -471,8 +473,78 @@ static void testDisplacementAndAmpMap()
     CHECK (rms (outL, 0, outL.size()) == 0.0, "amplitude map silences a row");
 }
 
+static void testImageFilter()
+{
+    const double sr = 44100;
+    const int n = (int) (2.0 * sr);
+    std::mt19937 rng (5);
+    std::normal_distribution<float> nd (0.0f, 0.2f);
+    std::vector<float> noise ((size_t) n);
+    for (auto& v : noise) v = nd (rng);
+    Tuning t;   // semitones from 55 Hz
+    auto picture = [&] (float value, int w = 64, int h = 96)
+    {
+        Canvas c (w, h, true);
+        for (auto& v : c.active().r.d) v = value;
+        for (auto& v : c.active().g.d) v = value;
+        return c;
+    };
+    std::vector<float> L, R;
+    const int fade = (int) (0.025 * sr);
+
+    // 50 % grey passes the sound unchanged (after the 25 ms fade-in)
+    auto grey = picture (0.5f);
+    renderImageFilter (FilterPicture::build (grey, t), noise.data(), nullptr, n, sr, L, R);
+    double err = 0, ref = 0;
+    for (int i = fade; i < n; ++i) { err += (L[(size_t) i] - noise[(size_t) i]) * (L[(size_t) i] - noise[(size_t) i]); ref += noise[(size_t) i] * noise[(size_t) i]; }
+    CHECK ((int) L.size() == n && std::sqrt (err / ref) < 1e-3, "grey = unchanged (rel. error %g)", std::sqrt (err / ref));
+    CHECK (std::abs (L[10]) <= std::abs (noise[10]) * 0.02f + 1e-6f, "fades in over 25 ms");
+
+    // black removes everything; white = +12 dB
+    renderImageFilter (FilterPicture::build (picture (0.0f), t), noise.data(), nullptr, n, sr, L, R);
+    CHECK (rms (L, 0, (size_t) n) < 1e-6, "black removes the sound");
+    renderImageFilter (FilterPicture::build (picture (1.0f), t), noise.data(), nullptr, n, sr, L, R);
+    CHECK (near (rms (L, fade, (size_t) n) / rms (noise, fade, (size_t) n), 4.0, 0.02), "white = +12 dB");
+
+    // one grey row at 880 Hz (row 48), black elsewhere: a band-pass around 880 Hz
+    Canvas band = picture (0.0f);
+    for (int x = 0; x < 64; ++x) band.active().r.at (x, band.rowToY (48)) = band.active().g.at (x, band.rowToY (48)) = 0.5f;
+    renderImageFilter (FilterPicture::build (band, t), noise.data(), nullptr, n, sr, L, R);
+    double in880 = bandEnergy (L, 20000, 32768, sr, 880), in2000 = bandEnergy (L, 20000, 32768, sr, 2000), in300 = bandEnergy (L, 20000, 32768, sr, 300);
+    CHECK (near (peakHz (L, 20000, 32768, sr), 880.0, 60.0) && in880 > 100 * in2000 && in880 > 100 * in300,
+           "single row = band-pass at its pitch (%g %g %g, peak %.0f Hz)", in880, in2000, in300, peakHz (L, 20000, 32768, sr));
+
+    // time: left half black, right half grey -> silent first second, sound in the second
+    Canvas half = picture (0.5f);
+    for (int y = 0; y < 96; ++y) for (int x = 0; x < 32; ++x) half.active().r.at (x, y) = half.active().g.at (x, y) = 0.0f;
+    renderImageFilter (FilterPicture::build (half, t), noise.data(), nullptr, n, sr, L, R);
+    CHECK (rms (L, 2000, 18000) < 1e-3 && near (rms (L, 70000, 86000), rms (noise, 70000, 86000), 0.01), "columns follow the sound's time line");
+
+    // stereo: red only -> right channel silent, left passes
+    Canvas red = picture (0.5f);
+    for (auto& v : red.active().g.d) v = 0.0f;
+    renderImageFilter (FilterPicture::build (red, t), noise.data(), nullptr, n, sr, L, R);
+    CHECK (rms (R, 0, (size_t) n) < 1e-6 && rms (L, fade, (size_t) n) > 0.15, "red = left gain, green = right gain");
+
+    // streaming from a seek point gives the same samples as the offline render
+    renderImageFilter (FilterPicture::build (band, t), noise.data(), nullptr, n, sr, L, R);
+    StreamingImageFilter sf;
+    sf.setPicture (FilterPicture::build (band, t));
+    sf.setSource (noise.data(), nullptr, n, sr);
+    const int s0 = StreamingImageFilter::hop * 20;
+    sf.seek (s0);
+    std::vector<float> a (5000), b (5000);
+    sf.process (a.data(), b.data(), 1000);
+    sf.process (a.data() + 1000, b.data() + 1000, 4000);
+    double d = 0; for (int i = 0; i < 5000; ++i) d = std::max (d, (double) std::abs (a[(size_t) i] - L[(size_t) (s0 + i)]));
+    CHECK (d < 1e-5, "streaming preview matches offline render (max diff %g)", d);
+    sf.seek (n - 100); sf.process (a.data(), b.data(), 300);
+    CHECK (sf.finished() && a[250] == 0.0f, "streaming stops at the end of the sound");
+}
+
 int main()
 {
+    testImageFilter();
     testDisplacementAndAmpMap();
     testInstruments();
     testVoiceFeatures();

@@ -9,6 +9,7 @@
 #include <JuceHeader.h>
 #include "Document.h"
 #include "ImageSynth.h"
+#include "ImageFilter.h"
 #include <mutex>
 #include <atomic>
 #include <deque>
@@ -66,12 +67,36 @@ public:
     void syncParamsFromDoc();                 // after loading a project
 
     int editorWidth = 1320, editorHeight = 840;
+    int editorRoom = 0;                        // 0 = Image Synth, 1 = Image Filter
+
+    // ---- Image Filter room (message thread)
+    Document filterDoc;                        // the filter picture: 50 % grey = pass-through
+    struct FilterSource
+    {
+        juce::File file;
+        double sampleRate = 44100.0;
+        std::vector<float> left, right;        // right empty = mono
+        int length() const { return (int) left.size(); }
+    };
+    std::shared_ptr<const FilterSource> getFilterSource() const { return filterSource; }
+    bool loadFilterSource (const juce::File& f, juce::String& error);
+    void setFilterSource (std::shared_ptr<const FilterSource> s);
+    void updateFilterPicture();
+    void playFilter (double fromColumn);
+    void stopFilter();
+    bool isFilterPlaying() const { return filterSounding.load(); }
+    double filterPositionColumns() const;      // in picture columns
+    bool renderFilterToFile (const juce::File& out, juce::String& error);
+    bool applyFilterToSource (juce::String& error);
+    int processFolder (const juce::File& folder, juce::String& error);   // returns files written
+    std::shared_ptr<FilterSource> filterSourceSamples (std::shared_ptr<const FilterSource> s) const;  // filtered copy
 
     static juce::AudioProcessorValueTreeState::ParameterLayout createLayout (bool standalone);
 
 private:
     void changeListenerCallback (juce::ChangeBroadcaster*) override;
     void renderSegment (float* L, float* R, int n, double pitchBase, float level, float declick, bool loop);
+    void renderFilterPreview (float* L, float* R, int n);
     void handleMidi (const juce::MidiMessage&, double pitchBase, float level, float declick, float releaseMs, bool loop);
 
     struct Voice
@@ -101,6 +126,21 @@ private:
     struct Pending { bool valid = false, play = false; double from = 0; } pendingTransport;
     bool pendingRangeValid = false; int pendingStart = 0, pendingEnd = -1;
     bool pendingPhaseValid = false; ps::PhaseMode pendingPhase = ps::PhaseMode::LargeStereo;
+
+    // Image Filter preview (audio thread state + hand-over)
+    std::shared_ptr<const FilterSource> filterSource;                 // message thread
+    std::deque<std::shared_ptr<const void>> filterKeepAlive;          // message thread frees these
+    ps::StreamingImageFilter filterEngine;
+    std::shared_ptr<const FilterSource> audioFilterSource;
+    std::shared_ptr<const ps::FilterPicture> pendingFilterPicture;
+    std::shared_ptr<const FilterSource> pendingFilterSource;
+    bool hasPendingFilterPicture = false, hasPendingFilterSource = false;
+    struct FilterTransport { bool valid = false, play = false; int fromSample = 0; } pendingFilterTransport;
+    bool filterPlaying = false;
+    double resampleFrac = 1.0; float rsL0 = 0, rsR0 = 0, rsL1 = 0, rsR1 = 0;
+    std::atomic<bool> filterSounding { false };
+    std::atomic<int> filterPosSamples { 0 };
+    std::atomic<int> filterLength { 0 };
 
     std::atomic<bool> sounding { false };
     std::atomic<double> position { 0.0 };

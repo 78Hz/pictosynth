@@ -50,6 +50,8 @@ public:
 
     // Operations
     void loadDemo();
+    void loadDemoFilter();                    // Image Filter room example: a sweeping resonant band
+    void makePassThroughFilter (int w, int h);  // 50 % grey everywhere = the sound passes unchanged
     void applyDisplacement (const ps::Plane& map, float amountX, float amountY, bool antiAlias);                          // the built-in demo picture
     void applyProcess (ps::Process p);
     void drawDefaultGrid (bool clearFirst);

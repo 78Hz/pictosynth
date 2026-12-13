@@ -739,3 +739,35 @@ void Document::applyDisplacement (const ps::Plane& map, float ax, float ay, bool
         ps::displacePlane (canvas.grid, targetRect(), map, ax, ay, aa);
     changed();
 }
+
+void Document::makePassThroughFilter (int w, int h)
+{
+    canvas = ps::Canvas (w, h, true);
+    for (auto& v : canvas.layers[0].r.d) v = 0.5f;
+    for (auto& v : canvas.layers[0].g.d) v = 0.5f;
+    tuning = ps::Tuning();
+    selection = {};
+    file = juce::File();
+}
+
+void Document::loadDemoFilter()
+{
+    pushUndo();
+    makePassThroughFilter (512, 108);
+    auto& L = canvas.layers[0];
+    const int W = canvas.width(), H = canvas.height();
+    for (int x = 0; x < W; ++x)
+    {
+        // a band sweeping up and down across 6 octaves, left channel ahead of the right
+        auto centre = [&] (double phase) { return 18.0 + 72.0 * (0.5 - 0.5 * std::cos (2.0 * juce::MathConstants<double>::pi * (x / (double) W * 2.0 + phase))); };
+        const double cl = centre (0.0), cr = centre (0.08);
+        for (int row = 0; row < H; ++row)
+        {
+            const int y = canvas.rowToY (row);
+            auto band = [&] (double c) { double d = (row - c) / 3.0; return (float) (0.22 + 0.78 * std::exp (-d * d)); };   // floor ~ -19 dB, peak +12 dB
+            L.r.at (x, y) = band (cl);
+            L.g.at (x, y) = band (cr);
+        }
+    }
+    changed();
+}

@@ -8,6 +8,7 @@
 //   Pictosynth --screenshot <out.png>      save a window snapshot after start-up and quit
 //   Pictosynth --selftest <dir>            run the self test and quit
 //   Pictosynth --export-state <file>       write plugin state (demo picture, MIDI mode) for host tests
+//   Pictosynth --room filter [--filter-source <sound>] [--demo]   open in the Image Filter room
 #include <JuceHeader.h>
 
 #if JucePlugin_Build_Standalone && JUCE_USE_CUSTOM_PLUGIN_STANDALONE_APP
@@ -103,8 +104,16 @@ public:
         auto* editor = getEditor();
         if (editor)
         {
-            if (auto in = argFile ("--open"); in.existsAsFile()) editor->getMain().openFile (in);
-            else if (args.contains ("--demo")) editor->getMain().loadDemo();
+            const bool filterRoom = args.indexOf ("--room") >= 0 && args[args.indexOf ("--room") + 1] == "filter";
+            auto& room = filterRoom ? editor->getFilterRoom() : editor->getMain();
+            if (filterRoom) editor->showRoom (1);
+            if (auto src = argFile ("--filter-source"); src.existsAsFile())
+            {
+                juce::String err;
+                if (auto* proc = dynamic_cast<PictosynthProcessor*> (mainWindow->getAudioProcessor())) proc->loadFilterSource (src, err);
+            }
+            if (auto in = argFile ("--open"); in.existsAsFile()) room.openFile (in);
+            else if (args.contains ("--demo")) room.loadDemo();
         }
 
         if (auto shot = argFile ("--screenshot"); shot != juce::File())

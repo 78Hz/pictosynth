@@ -13,7 +13,9 @@ class MainComponent : public juce::Component,
                       private juce::Timer
 {
 public:
-    explicit MainComponent (PictosynthProcessor& p);
+    enum class Room { Synth, Filter };
+    explicit MainComponent (PictosynthProcessor& p, Room room = Room::Synth);
+    Room getRoom() const { return room; }
     ~MainComponent() override;
 
     void resized() override;
@@ -58,7 +60,15 @@ private:
     void nudgeSelection (int dx, int dy);
 
     PictosynthProcessor& proc;
+    const Room room;
     Document& doc;
+    bool isFilter() const { return room == Room::Filter; }
+    void loadFilterSource();
+    void renderFilter();
+    void applyFilter();
+    void batchFilter();
+    void updateSourceInfo();
+    const void* shownSource = nullptr;     // filter source the panel currently describes
     CanvasView canvasView;
     juce::Viewport viewport;
     ToolPanel tools;

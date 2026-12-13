@@ -80,7 +80,10 @@ class InstrumentPanel;
 class SettingsPanel : public juce::Component
 {
 public:
-    SettingsPanel (Document& d, juce::AudioProcessorValueTreeState& params);
+    SettingsPanel (Document& d, juce::AudioProcessorValueTreeState& params, bool filterRoom = false);
+    // Image Filter room
+    std::function<void()> onLoadSource, onRenderFilter, onApplyFilter, onBatchFilter;
+    void setSourceInfo (const juce::String& s) { sourceInfo.setText (s, juce::dontSendNotification); }
     ~SettingsPanel() override;
     void resized() override;
     int getIdealHeight();
@@ -117,4 +120,9 @@ private:
                   voices { "Voices", 1, 8, 1 }, release { "Release ms", 1, 4000, 0.1 };
     juce::OwnedArray<juce::AudioProcessorValueTreeState::SliderAttachment> attachments;
     juce::Array<int> headerYs;
+    juce::StringArray headerNames;
+    bool filterRoom = false;
+    juce::Label sourceInfo, filterHelp;
+    juce::TextButton loadSourceBtn { "Load sound..." }, renderFilterBtn { "Render to file..." },
+                     applyFilterBtn { "Apply to sound" }, batchFilterBtn { "Process folder..." };
 };

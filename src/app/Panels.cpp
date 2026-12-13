@@ -276,7 +276,8 @@ void ToolPanel::resized()
 }
 
 // ======================================================= Settings panel ====
-SettingsPanel::SettingsPanel (Document& d, juce::AudioProcessorValueTreeState& params) : doc (d)
+SettingsPanel::SettingsPanel (Document& d, juce::AudioProcessorValueTreeState& params, bool isFilterRoom)
+    : doc (d), filterRoom (isFilterRoom)
 {
     for (int i = 0; i < (int) ps::TuningType::NumTypes; ++i)
         tuningBox.addItem (ps::Tuning::typeName ((ps::TuningType) i), i + 1);
@@ -370,6 +371,33 @@ SettingsPanel::SettingsPanel (Document& d, juce::AudioProcessorValueTreeState& p
              &tuningBox, &loadScl, &master, &octave, &sizeLabel, &widthEd, &heightEd, &scaleToggle, &applySize,
              &stereoToggle, &bpm, &ppb, &bpmBeats, &spp, &duration, &ramp, &level, &transpose, &root, &voices, &release })
         addAndMakeVisible (c);
+    // Image Filter room: the source sound and what the picture does to it
+    loadSourceBtn.onClick = [this] { if (onLoadSource) onLoadSource(); };
+    renderFilterBtn.onClick = [this] { if (onRenderFilter) onRenderFilter(); };
+    applyFilterBtn.onClick = [this] { if (onApplyFilter) onApplyFilter(); };
+    batchFilterBtn.onClick = [this] { if (onBatchFilter) onBatchFilter(); };
+    applyFilterBtn.setTooltip ("Filter the loaded sound and keep the result as the new sound (to filter again)");
+    batchFilterBtn.setTooltip ("Filter every sound file in a folder into a 'Pictosynth filtered' subfolder");
+    sourceInfo.setText ("No sound loaded", juce::dontSendNotification);
+    for (auto* l : { &sourceInfo, &filterHelp })
+    {
+        l->setFont (juce::FontOptions (12.0f));
+        l->setColour (juce::Label::textColourId, juce::Colours::lightgrey);
+        l->setJustificationType (juce::Justification::topLeft);
+    }
+    filterHelp.setText ("Each column is a graphic EQ setting, stretched over the whole sound.\n"
+                        "Brightness = band gain: 50 % grey passes the sound unchanged, white = +12 dB, black removes the band.\n"
+                        "Red = left channel, green = right channel. Rows follow the tuning space; "
+                        "frequencies outside the picture follow its bottom and top rows.\n"
+                        "Paint while previewing to hear changes live.", juce::dontSendNotification);
+    if (filterRoom)
+    {
+        for (juce::Component* c : std::initializer_list<juce::Component*> { &sourceInfo, &filterHelp, &loadSourceBtn, &renderFilterBtn, &applyFilterBtn, &batchFilterBtn })
+            addAndMakeVisible (c);
+        for (juce::Component* c : std::initializer_list<juce::Component*> { &bpm, &ppb, &bpmBeats, &spp, &duration, &ampMap, &ampMapOn, &ampMapFlat,
+                                                                           &ampMapTilt, &ampGain, &ramp, &level, &transpose, &root, &voices, &release, instrumentPanel.get() })
+            c->setVisible (false);
+    }
     refresh();
 }
 
@@ -423,9 +451,8 @@ void SettingsPanel::paint (juce::Graphics& g)
     g.fillAll (panelBg);
     g.setColour (headerCol);
     g.setFont (juce::FontOptions (12.0f, juce::Font::bold));
-    const char* names[] = { "TUNING SPACE", "PICTURE", "TEMPO / DURATION", "INSTRUMENT", "AMPLITUDE MAP", "PLAYBACK (automatable)" };
-    for (int i = 0; i < headerYs.size() && i < 6; ++i)
-        g.drawText (names[i], 8, headerYs[i], getWidth() - 16, 16, juce::Justification::left);
+    for (int i = 0; i < headerYs.size() && i < headerNames.size(); ++i)
+        g.drawText (headerNames[i], 8, headerYs[i], getWidth() - 16, 16, juce::Justification::left);
 }
 
 void SettingsPanel::resized() { layout (true); }
@@ -433,10 +460,13 @@ int SettingsPanel::getIdealHeight() { return layout (false); }
 
 int SettingsPanel::layout (bool apply)
 {
-    if (apply) headerYs.clear();
+    if (apply) { headerYs.clear(); headerNames.clear(); }
     auto b = getLocalBounds().reduced (6).withHeight (100000);
     auto set = [&] (juce::Component& c, juce::Rectangle<int> r) { if (apply) c.setBounds (r); };
-    auto header = [&] { if (apply) headerYs.add (b.getY()); b.removeFromTop (18); };
+    auto headerNamed = [&] (const char* name) { if (apply) { headerYs.add (b.getY()); headerNames.add (name); } b.removeFromTop (18); };
+    static const char* synthNames[] = { "TUNING SPACE", "PICTURE", "TEMPO / DURATION", "INSTRUMENT", "AMPLITUDE MAP", "PLAYBACK (automatable)" };
+    int headerIndex = 0;
+    auto header = [&] { headerNamed (synthNames[std::min (headerIndex++, 5)]); };
 
     header();
     auto row = b.removeFromTop (22);
@@ -456,6 +486,21 @@ int SettingsPanel::layout (bool apply)
     set (scaleToggle, row.removeFromLeft (row.getWidth() / 2));
     set (stereoToggle, row);
     b.removeFromTop (8);
+
+    if (filterRoom)
+    {
+        headerNamed ("SOURCE SOUND");
+        set (sourceInfo, b.removeFromTop (34));
+        row = b.removeFromTop (24);
+        set (loadSourceBtn, row.removeFromLeft (row.getWidth() / 2).reduced (1, 0)); set (renderFilterBtn, row.reduced (1, 0));
+        b.removeFromTop (2);
+        row = b.removeFromTop (24);
+        set (applyFilterBtn, row.removeFromLeft (row.getWidth() / 2).reduced (1, 0)); set (batchFilterBtn, row.reduced (1, 0));
+        b.removeFromTop (10);
+        headerNamed ("HOW THE FILTER WORKS");
+        set (filterHelp, b.removeFromTop (170));
+        return b.getY() + 6;
+    }
 
     header();
     for (auto* s : { &bpm, &ppb, &bpmBeats, &spp, &duration }) set (*s, b.removeFromTop (24));

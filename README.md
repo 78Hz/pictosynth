@@ -1,6 +1,6 @@
 # Pictosynth
 
-**Paint sound.** Pictosynth is a cross-platform image-to-sound synthesizer, inspired by the *Image Synth* in U&I Software's MetaSynth. It runs as a **standalone app** and as **VST3, AU, AUv3, AAX, LV2 and CLAP** plug-ins on Windows, macOS and Linux.
+**Paint sound.** Pictosynth is a cross-platform image-to-sound synthesizer, inspired by the *Image Synth* and *Image Filter* rooms in U&I Software's MetaSynth. It runs as a **standalone app** and as **VST3, AU, AUv3, AAX, LV2 and CLAP** plug-ins on Windows, macOS and Linux.
 
 | Picture | Sound |
 |---|---|
@@ -91,13 +91,13 @@ Everything ends up in `build/Pictosynth_artefacts/Release/<Format>/`.
 
 ### Tests
 
-- `core_tests`: 105 checks on the engine (pitch, amplitude, panning, timing, aliasing, analysis, brushes, MIDI transposition, tempo override, release, every instrument type).
-- `Pictosynth --selftest <dir>`: 41 checks on the app and the plug-in processor (projects, files, undo, live edits on the audio thread, MIDI polyphony, host sync with a simulated DAW playhead, state round trip).
+- `core_tests`: 114 checks on the engine (pitch, amplitude, panning, timing, aliasing, analysis, brushes, MIDI transposition, tempo override, release, every instrument type).
+- `Pictosynth --selftest <dir>`: 50 checks on the app and the plug-in processor (projects, files, undo, live edits on the audio thread, MIDI polyphony, host sync with a simulated DAW playhead, state round trip).
 - `pictosynth_host_test <plugin> [state]`: a minimal DAW that loads the built **VST3 / LV2 / AU** through JUCE's hosting code. It checks the parameters, MIDI playback pitch, transposition, automation, state, a sample-rate change and the editor.
 - `pictosynth_clap_test <plugin.clap> <state>`: a minimal **CLAP** host written against the CLAP headers.
 - CI runs all of the above on Windows, macOS and Linux, plus Apple's `auval` on the AU.
 
-Other command-line options: `--demo`, `--open <file>`, `--render <out.wav>`, `--screenshot <out.png>`, `--export-state <file>`.
+Other command-line options: `--demo`, `--open <file>`, `--render <out.wav>`, `--screenshot <out.png>`, `--export-state <file>`, `--room filter`, `--filter-source <sound>`.
 
 ## Features
 
@@ -163,6 +163,19 @@ Other command-line options: `--demo`, `--open <file>`, `--render <out.wav>`, `--
 - The Presets menu can add, save, delete, create libraries, switch libraries and reinstall the factory presets.
 - A **Factory** library of 10 original presets is created on first launch: demo, grain choir, FM bells, harmonic drone, pulse arp, vibrato strings, endless glissando, micro cluster, PD bass, granular rain.
 
+**Image Filter room** (second tab)
+- A picture works as a time-varying stereo graphic equaliser on a sound file (WAV/AIFF/FLAC/OGG, up to 10 minutes).
+- Each column is one EQ setting, and the picture is stretched over the whole sound.
+- Brightness sets band gain: 50% grey passes the sound unchanged, white is +12 dB, black removes the band.
+- Red is the left channel and green the right.
+- Rows follow the tuning space, and frequencies outside the picture follow its bottom and top rows.
+- FFT overlap-add filtering; the output fades in over the first 25 ms.
+- Preview in real time while you paint (resampled to the device rate if needed).
+- Render to WAV; *Apply to sound* to filter the result again; *Process folder* filters every sound in a folder.
+- All brushes, layers, processes and displacement maps work on filter pictures. *New Pass-Through Filter* resets to grey; *Load Demo Filter* gives a sweeping resonant band.
+- The filter picture and the sound's location are saved in the plug-in state.
+- Status bar: gain in dB at the cursor.
+
 **Sound to picture**
 - **Analyze Spectrum:** STFT of any WAV/AIFF/FLAC/OGG, mapped into the current tuning and picture width.
 - The picture's duration is set to match the sound, so resynthesis plays at the original speed. Stereo sounds become red/green.
@@ -211,7 +224,7 @@ Each phase is self-contained and builds on the core above.
 | Phase | MetaSynth area | Main work |
 |---|---|---|
 | 2 | **Rest of the Image Synth** | ~~Instruments, Amplitude Map, displacement maps~~ (done). Scale XY / Rotate / Offset tools; Remap Colors curves; floating paste with transfer mode; oversampled render. (Presets: done.) |
-| 3 | **Sample Editor + Image Filter** | Waveform editor (select, zoom, fades, crossfades, normalise). The image as a time-varying stereo FFT filter bank (pixel = band gain, 50% = 0 dB); batch processing. |
+| 3 | **Sample Editor** | Waveform editor (select, zoom, fades, crossfades, normalise). (The Image Filter room is done.) |
 | 4 | **Effects Room** | ~25 envelope-driven effects: pitch/time, convolution, waveshaper, echoes, reverb, resonator, harmonics, granular, shuffler, VFT, chorus/phaser/flanger, dynamics, EQ, filters, ring mod. |
 | 5 | **Spectrum Synth** | Analysis into partial events (amplitude/frequency/phase), event interpolation modes, harmonic brushes, formant filters, rendering to multisamples. |
 | 6 | **Sequencer + Montage** | Scale-locked piano roll exported to pictures; 24-track montage with fades, track effects and mixdown. (Xx, the MIDI sequencer, is out of scope.) |

@@ -44,6 +44,10 @@ PictosynthProcessor::PictosynthProcessor()
     doc.loadDemo();          // a fresh instance opens with the demo picture, so it makes sound straight away
     doc.clearHistory();
     doc.addChangeListener (this);
+    filterDoc.makePassThroughFilter (512, 108);
+    filterDoc.clearHistory();
+    filterDoc.addChangeListener (this);
+    updateFilterPicture();
     updateScore();
     updateSynthSettings();
 }
@@ -51,6 +55,7 @@ PictosynthProcessor::PictosynthProcessor()
 PictosynthProcessor::~PictosynthProcessor()
 {
     doc.removeChangeListener (this);
+    filterDoc.removeChangeListener (this);
 }
 
 bool PictosynthProcessor::isBusesLayoutSupported (const BusesLayout& layouts) const
@@ -65,8 +70,9 @@ PictosynthProcessor::Mode PictosynthProcessor::getMode() const
 }
 
 // ------------------------------------------------------- message thread ----
-void PictosynthProcessor::changeListenerCallback (juce::ChangeBroadcaster*)
+void PictosynthProcessor::changeListenerCallback (juce::ChangeBroadcaster* source)
 {
+    if (source == &filterDoc) { updateFilterPicture(); return; }
     updateScore();
     updateSynthSettings();
     auto s = doc.selection;
@@ -229,6 +235,35 @@ void PictosynthProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::
                 }
                 pendingPhaseValid = false;
             }
+            if (hasPendingFilterSource)
+            {
+                audioFilterSource = pendingFilterSource;
+                pendingFilterSource.reset();
+                hasPendingFilterSource = false;
+                if (audioFilterSource)
+                    filterEngine.setSource (audioFilterSource->left.data(),
+                                            audioFilterSource->right.empty() ? nullptr : audioFilterSource->right.data(),
+                                            audioFilterSource->length(), audioFilterSource->sampleRate);
+                else filterEngine.setSource (nullptr, nullptr, 0, 44100.0);
+                filterPlaying = false;
+            }
+            if (hasPendingFilterPicture)
+            {
+                filterEngine.setPicture (pendingFilterPicture);
+                pendingFilterPicture.reset();
+                hasPendingFilterPicture = false;
+            }
+            if (pendingFilterTransport.valid)
+            {
+                if (pendingFilterTransport.play && audioFilterSource)
+                {
+                    filterEngine.seek (pendingFilterTransport.fromSample);
+                    resampleFrac = 1.0; rsL0 = rsR0 = rsL1 = rsR1 = 0;
+                    filterPlaying = true;
+                }
+                else filterPlaying = false;
+                pendingFilterTransport.valid = false;
+            }
             if (pendingRangeValid)
             {
                 rangeStart = pendingStart; rangeEnd = pendingEnd; pendingRangeValid = false;
@@ -313,6 +348,7 @@ void PictosynthProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::
         renderSegment (mixL.data() + done, mixR.data() + done, seg, pitchBase, level, declick, loop);
         done += seg;
     }
+    if (filterPlaying) renderFilterPreview (mixL.data(), mixR.data(), n);
 
     // ---- output with soft limiter
     const float out = pOutput->load();
@@ -338,7 +374,177 @@ void PictosynthProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::
         }
     sounding = any;
     position = pos;
+    filterSounding = filterPlaying;
+    filterPosSamples = filterEngine.position();
+    filterLength = audioFilterSource ? audioFilterSource->length() : 0;
     meter = std::max (peak, meter.load() * 0.8f);
+}
+
+// ---------------------------------------------------------- Image Filter ----
+void PictosynthProcessor::renderFilterPreview (float* L, float* R, int n)
+{
+    if (! audioFilterSource) { filterPlaying = false; return; }
+    // use the rate given to prepareToPlay (getSampleRate() can be 0 when a host or test calls prepareToPlay directly)
+    const double devRate = currentSampleRate > 0 ? currentSampleRate : 44100.0;
+    const double ratio = juce::jlimit (1.0 / 16.0, 16.0, audioFilterSource->sampleRate / devRate);
+    if (std::abs (ratio - 1.0) < 1e-9)
+    {
+        filterEngine.process (tmpL.data(), tmpR.data(), n);
+        for (int i = 0; i < n; ++i) { L[i] += tmpL[(size_t) i]; R[i] += tmpR[(size_t) i]; }
+    }
+    else
+    {
+        // linear-interpolating resampler from the sound's rate to the device rate
+        for (int i = 0; i < n; ++i)
+        {
+            while (resampleFrac >= 1.0)
+            {
+                rsL0 = rsL1; rsR0 = rsR1;
+                filterEngine.process (&rsL1, &rsR1, 1);
+                resampleFrac -= 1.0;
+            }
+            const float f = (float) resampleFrac;
+            L[i] += rsL0 + (rsL1 - rsL0) * f;
+            R[i] += rsR0 + (rsR1 - rsR0) * f;
+            resampleFrac += ratio;
+        }
+    }
+    if (filterEngine.finished()) filterPlaying = false;
+}
+
+void PictosynthProcessor::updateFilterPicture()
+{
+    std::shared_ptr<const ps::FilterPicture> p = ps::FilterPicture::build (filterDoc.canvas, filterDoc.tuning);
+    filterKeepAlive.push_back (p);
+    while (filterKeepAlive.size() > 6) filterKeepAlive.pop_front();
+    std::lock_guard<std::mutex> lk (handover);
+    pendingFilterPicture = std::move (p);
+    hasPendingFilterPicture = true;
+}
+
+void PictosynthProcessor::setFilterSource (std::shared_ptr<const FilterSource> s)
+{
+    filterSource = s;
+    filterKeepAlive.push_back (s);
+    while (filterKeepAlive.size() > 6) filterKeepAlive.pop_front();
+    std::lock_guard<std::mutex> lk (handover);
+    pendingFilterSource = std::move (s);
+    hasPendingFilterSource = true;
+    filterLength = filterSource ? filterSource->length() : 0;
+}
+
+bool PictosynthProcessor::loadFilterSource (const juce::File& f, juce::String& error)
+{
+    std::unique_ptr<juce::AudioFormatReader> reader (filterDoc.formats.createReaderFor (f));
+    if (! reader) { error = "Unsupported or unreadable sound file: " + f.getFileName(); return false; }
+    const auto maxLen = (juce::int64) (reader->sampleRate * 600.0);
+    if (reader->lengthInSamples < 16) { error = "The sound is empty"; return false; }
+    if (reader->lengthInSamples > maxLen) { error = "Sounds up to 10 minutes can be filtered"; return false; }
+    const int len = (int) reader->lengthInSamples;
+    juce::AudioBuffer<float> buf ((int) juce::jmin (2u, reader->numChannels), len);
+    reader->read (&buf, 0, len, 0, true, true);
+    auto s = std::make_shared<FilterSource>();
+    s->file = f;
+    s->sampleRate = reader->sampleRate;
+    s->left.assign (buf.getReadPointer (0), buf.getReadPointer (0) + len);
+    if (buf.getNumChannels() > 1) s->right.assign (buf.getReadPointer (1), buf.getReadPointer (1) + len);
+    stopFilter();
+    setFilterSource (s);
+    return true;
+}
+
+void PictosynthProcessor::playFilter (double fromColumn)
+{
+    const int len = filterSource ? filterSource->length() : 0;
+    const int w = std::max (1, filterDoc.canvas.width());
+    std::lock_guard<std::mutex> lk (handover);
+    pendingFilterTransport = { true, true, (int) juce::jlimit (0.0, (double) std::max (0, len - 1), fromColumn / w * len) };
+    filterSounding = len > 0;
+}
+
+void PictosynthProcessor::stopFilter()
+{
+    std::lock_guard<std::mutex> lk (handover);
+    pendingFilterTransport = { true, false, 0 };
+    filterSounding = false;
+}
+
+double PictosynthProcessor::filterPositionColumns() const
+{
+    const int len = filterLength.load();
+    return len > 0 ? (double) filterPosSamples.load() / len * filterDoc.canvas.width() : 0.0;
+}
+
+std::shared_ptr<PictosynthProcessor::FilterSource> PictosynthProcessor::filterSourceSamples (std::shared_ptr<const FilterSource> s) const
+{
+    if (! s) return nullptr;
+    auto pic = ps::FilterPicture::build (filterDoc.canvas, filterDoc.tuning);
+    auto out = std::make_shared<FilterSource>();
+    out->file = s->file;
+    out->sampleRate = s->sampleRate;
+    std::vector<float> l, r;
+    ps::renderImageFilter (pic, s->left.data(), s->right.empty() ? nullptr : s->right.data(), s->length(), s->sampleRate, l, r);
+    out->left = std::move (l);
+    out->right = std::move (r);
+    return out;
+}
+
+static bool writeWav (const juce::File& f, const std::vector<float>& l, const std::vector<float>& r, double sr, juce::String& error)
+{
+    juce::AudioBuffer<float> buf (2, (int) l.size());
+    float peak = 0;
+    for (size_t i = 0; i < l.size(); ++i) peak = std::max (peak, std::max (std::abs (l[i]), std::abs (r[i])));
+    const float g = peak > 0.999f ? 0.97f / peak : 1.0f;      // overflow handler: never clip
+    for (size_t i = 0; i < l.size(); ++i) { buf.setSample (0, (int) i, l[i] * g); buf.setSample (1, (int) i, r[i] * g); }
+    f.deleteFile();
+    std::unique_ptr<juce::OutputStream> os = std::make_unique<juce::FileOutputStream> (f);
+    if (! static_cast<juce::FileOutputStream*> (os.get())->openedOk()) { error = "Cannot write " + f.getFullPathName(); return false; }
+    juce::WavAudioFormat wav;
+    auto w = wav.createWriterFor (os, juce::AudioFormatWriterOptions().withSampleRate (sr).withNumChannels (2).withBitsPerSample (24));
+    if (! w) { error = "Cannot create the WAV writer"; return false; }
+    return w->writeFromAudioSampleBuffer (buf, 0, buf.getNumSamples());
+}
+
+bool PictosynthProcessor::renderFilterToFile (const juce::File& out, juce::String& error)
+{
+    if (! filterSource) { error = "Load a sound to filter first"; return false; }
+    auto res = filterSourceSamples (filterSource);
+    const auto& r = res->right.empty() ? res->left : res->right;
+    return writeWav (out, res->left, r, res->sampleRate, error);
+}
+
+bool PictosynthProcessor::applyFilterToSource (juce::String& error)
+{
+    if (! filterSource) { error = "Load a sound to filter first"; return false; }
+    auto res = filterSourceSamples (filterSource);
+    stopFilter();
+    setFilterSource (res);
+    return true;
+}
+
+int PictosynthProcessor::processFolder (const juce::File& folder, juce::String& error)
+{
+    auto outDir = folder.getChildFile ("Pictosynth filtered");
+    outDir.createDirectory();
+    int written = 0;
+    for (auto& f : folder.findChildFiles (juce::File::findFiles, false, filterDoc.formats.getWildcardForAllFormats()))
+    {
+        std::unique_ptr<juce::AudioFormatReader> reader (filterDoc.formats.createReaderFor (f));
+        if (! reader || reader->lengthInSamples < 16 || reader->lengthInSamples > (juce::int64) (reader->sampleRate * 600.0)) continue;
+        const int len = (int) reader->lengthInSamples;
+        juce::AudioBuffer<float> buf ((int) juce::jmin (2u, reader->numChannels), len);
+        reader->read (&buf, 0, len, 0, true, true);
+        auto s = std::make_shared<FilterSource>();
+        s->sampleRate = reader->sampleRate;
+        s->left.assign (buf.getReadPointer (0), buf.getReadPointer (0) + len);
+        if (buf.getNumChannels() > 1) s->right.assign (buf.getReadPointer (1), buf.getReadPointer (1) + len);
+        auto res = filterSourceSamples (s);
+        juce::String e;
+        if (writeWav (outDir.getChildFile (f.getFileNameWithoutExtension() + " filtered.wav"), res->left,
+                      res->right.empty() ? res->left : res->right, res->sampleRate, e)) ++written;
+        else error = e;
+    }
+    return written;
 }
 
 // ------------------------------------------------------------------ state ----
@@ -350,8 +556,14 @@ void PictosynthProcessor::getStateInformation (juce::MemoryBlock& dest)
     juce::XmlElement root ("PictosynthState");
     root.setAttribute ("editorW", editorWidth);
     root.setAttribute ("editorH", editorHeight);
+    root.setAttribute ("editorRoom", editorRoom);
     root.addChildElement (doc.createXml().release());
     if (auto p = params.copyState().createXml()) root.addChildElement (p.release());
+    {
+        auto* f = root.createNewChildElement ("ImageFilter");
+        if (filterSource) f->setAttribute ("source", filterSource->file.getFullPathName());
+        f->addChildElement (filterDoc.createXml().release());
+    }
 
     juce::MemoryOutputStream mo (dest, false);
     mo.write (stateMagic, 4);
@@ -369,6 +581,7 @@ void PictosynthProcessor::setStateInformation (const void* data, int size)
 
     editorWidth = xml->getIntAttribute ("editorW", editorWidth);
     editorHeight = xml->getIntAttribute ("editorH", editorHeight);
+    editorRoom = juce::jlimit (0, 1, xml->getIntAttribute ("editorRoom", 0));
     if (auto* p = xml->getChildByName (params.state.getType()))
         params.replaceState (juce::ValueTree::fromXml (*p));
     if (auto* d = xml->getChildByName ("PictosynthProject"))
@@ -377,6 +590,14 @@ void PictosynthProcessor::setStateInformation (const void* data, int size)
         doc.restoreFromXml (*d, err, false);
         doc.file = juce::File();
     }
+    if (auto* fe = xml->getChildByName ("ImageFilter"))
+    {
+        juce::String err;
+        if (auto* fd = fe->getChildByName ("PictosynthProject")) filterDoc.restoreFromXml (*fd, err, false);
+        juce::File src (fe->getStringAttribute ("source"));
+        if (src.existsAsFile() && (! filterSource || filterSource->file != src)) loadFilterSource (src, err);
+    }
+    updateFilterPicture();
     syncDocFromParams();
     updateScore();
     updateSynthSettings();

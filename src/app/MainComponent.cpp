@@ -36,6 +36,7 @@ namespace
         mSelectAll = 130, mDeselect, mClear, mFill, mContrastUp, mContrastDown, mBrighter, mDarker,
         mProcess = 200,        // + Process
         mDisplace = 390,
+        mFilterLoad = 395, mFilterApply, mFilterBatch, mFilterPass,
         mKey = 400, mFit = 420, mFilterScale = 450,
         mGridDefault = 500, mGridAddX, mGridOctaves, mGridEcho, mGridEchoOct, mGridClear, mGridFilter, mGridFilterInv,
         mLayerNew = 600, mLayerDup, mLayerMerge, mLayerDel, mLayerGrid, mLayerSelect = 610,
@@ -46,8 +47,9 @@ namespace
     };
 }
 
-MainComponent::MainComponent (PictosynthProcessor& p)
-    : proc (p), doc (p.doc), canvasView (p.doc), tools (p.doc, canvasView), settings (p.doc, p.params)
+MainComponent::MainComponent (PictosynthProcessor& p, Room whichRoom)
+    : proc (p), room (whichRoom), doc (whichRoom == Room::Filter ? p.filterDoc : p.doc), canvasView (doc), tools (doc, canvasView),
+      settings (doc, p.params, whichRoom == Room::Filter)
 {
     setOpaque (true);
     addAndMakeVisible (menuBar);
@@ -95,6 +97,20 @@ MainComponent::MainComponent (PictosynthProcessor& p)
         double hz = doc.tuning.frequencyForRow (row);
         double cents = 0;
         auto note = ps::Tuning::noteName (hz, &cents);
+        if (isFilter())
+        {
+            float l = 0, r = 0;
+            if (auto* L = doc.activeLayerPtr()) { l = L->r.at (x, y); r = L->g.at (x, y); }
+            auto dB = [] (float b) { float g = ps::FilterPicture::brightnessToGain (b); return g <= 0 ? juce::String ("-inf") : juce::String (20.0 * std::log10 (g), 1); };
+            auto src = proc.getFilterSource();
+            const double secs = src ? (x + 0.5) / doc.canvas.width() * src->length() / src->sampleRate : 0.0;
+            juce::String s;
+            s << "x " << x << "  row " << row << "   " << (hz >= 20000 ? juce::String ("--") : juce::String (note))
+              << (cents >= 0 ? " +" : " ") << juce::String (cents, 1) << "c  " << juce::String (hz, 2) << " Hz"
+              << "   t " << juce::String (secs, 3) << " s   gain L " << dB (l) << " dB  R " << dB (r) << " dB";
+            setStatus (s);
+            return;
+        }
         double secs = x * doc.timeBase.spp / 44100.0;
         int ppb = std::max (1, doc.timeBase.pixelsPerBeat), bpm = std::max (1, doc.timeBase.beatsPerMeasure);
         int beat = x / ppb;
@@ -111,6 +127,7 @@ MainComponent::MainComponent (PictosynthProcessor& p)
     canvasView.onSelectionChanged = [this]
     {
         auto s = doc.selection;
+        if (isFilter()) return;
         proc.setPlayRange (s.isEmpty() ? 0 : s.x0, s.isEmpty() ? -1 : s.x1);
         if (! s.isEmpty())
             setStatus ("Selection " + juce::String (s.width()) + " x " + juce::String (s.height()) + " px, "
@@ -131,8 +148,24 @@ MainComponent::MainComponent (PictosynthProcessor& p)
     setWantsKeyboardFocus (true);
     setSize (1440, 880);
 
+    if (isFilter())
+    {
+        canvasView.showBeatLines = false;
+        renderBtn.setButtonText ("Render filtered...");
+        analyzeBtn.setButtonText ("Load sound...");
+        analyzeBtn.onClick = [this] { loadFilterSource(); };
+        renderBtn.onClick = [this] { renderFilter(); };
+        for (juce::Component* c : std::initializer_list<juce::Component*> { &modeBox, &presetBox, &prevPreset, &nextPreset, &loopBtn })
+            c->setVisible (false);
+        settings.onLoadSource = [this] { loadFilterSource(); };
+        settings.onRenderFilter = [this] { renderFilter(); };
+        settings.onApplyFilter = [this] { applyFilter(); };
+        settings.onBatchFilter = [this] { batchFilter(); };
+        updateSourceInfo();
+    }
+
     // presets: install the factory library on first use
-    if (! presets.getRoot().getChildFile (PresetLibrary::factoryName).isDirectory())
+    if (! isFilter() && ! presets.getRoot().getChildFile (PresetLibrary::factoryName).isDirectory())
         presets.installFactoryPresets (false);
     presets.setLibrary (PresetLibrary::factoryName);
     presetBox.setTextWhenNothingSelected ("Presets");
@@ -259,7 +292,7 @@ void MainComponent::changeListenerCallback (juce::ChangeBroadcaster*)
     tools.repaint();
     scoreDirty = true;
     updateTitle();
-    refreshPresetBox();
+    if (! isFilter()) refreshPresetBox();
     menuItemsChanged();
 }
 
@@ -274,17 +307,24 @@ void MainComponent::timerCallback()
 {
     if (scoreDirty)
     {
-        proc.updateScore();
+        if (isFilter()) proc.updateFilterPicture(); else proc.updateScore();
         scoreDirty = false;
     }
-    const bool playing = proc.isPlaying();
-    const double col = proc.positionColumns();
+    if (isFilter() && proc.getFilterSource().get() != shownSource) { updateSourceInfo(); menuItemsChanged(); }   // loaded elsewhere (session restore, command line)
+    if (! isShowing()) return;
+    const bool playing = isFilter() ? proc.isFilterPlaying() : proc.isPlaying();
+    const double col = isFilter() ? proc.filterPositionColumns() : proc.positionColumns();
     canvasView.setPlayhead (col, playing);
     if (playing)
     {
-        double secs = col * doc.timeBase.spp / 44100.0;
-        posLabel.setText (juce::String (secs, 2) + " s / " + juce::String (doc.timeBase.secondsForWidth (doc.canvas.width()), 2) + " s",
-                          juce::dontSendNotification);
+        double secs = col * doc.timeBase.spp / 44100.0, total = doc.timeBase.secondsForWidth (doc.canvas.width());
+        if (isFilter())
+            if (auto src = proc.getFilterSource())
+            {
+                total = src->length() / src->sampleRate;
+                secs = col / std::max (1, doc.canvas.width()) * total;
+            }
+        posLabel.setText (juce::String (secs, 2) + " s / " + juce::String (total, 2) + " s", juce::dontSendNotification);
         // follow the playhead
         auto vis = viewport.getViewArea();
         int px = juce::roundToInt (col * canvasView.getZoomX());
@@ -299,6 +339,14 @@ void MainComponent::timerCallback()
 // ------------------------------------------------------------ transport ----
 void MainComponent::startPlay()
 {
+    if (isFilter())
+    {
+        if (! proc.getFilterSource()) { setStatus ("Load a sound to filter first (Load sound...)"); return; }
+        proc.updateFilterPicture();
+        scoreDirty = false;
+        proc.playFilter (doc.selection.isEmpty() ? 0 : doc.selection.x0);
+        return;
+    }
     proc.updateScore();
     scoreDirty = false;
     proc.updateSynthSettings();
@@ -314,8 +362,12 @@ void MainComponent::startPlay()
    #endif
 }
 
-void MainComponent::stopPlay() { proc.stop(); canvasView.setPlayhead (0, false); }
-void MainComponent::togglePlay() { if (proc.isPlaying()) stopPlay(); else startPlay(); }
+void MainComponent::stopPlay()
+{
+    if (isFilter()) proc.stopFilter(); else proc.stop();
+    canvasView.setPlayhead (0, false);
+}
+void MainComponent::togglePlay() { if (isFilter() ? proc.isFilterPlaying() : proc.isPlaying()) stopPlay(); else startPlay(); }
 
 // ------------------------------------------------------------- keyboard ----
 bool MainComponent::keyPressed (const juce::KeyPress& k)
@@ -324,8 +376,8 @@ bool MainComponent::keyPressed (const juce::KeyPress& k)
     const bool cmd = mods.isCommandDown();
     const int code = k.getKeyCode();
     if (code == juce::KeyPress::spaceKey) { togglePlay(); return true; }
-    if (! cmd && k.getTextCharacter() == '[') { stepPreset (-1); return true; }
-    if (! cmd && k.getTextCharacter() == ']') { stepPreset (1); return true; }
+    if (! isFilter() && ! cmd && k.getTextCharacter() == '[') { stepPreset (-1); return true; }
+    if (! isFilter() && ! cmd && k.getTextCharacter() == ']') { stepPreset (1); return true; }
     if (cmd && (code == 'Z' || code == 'z')) { mods.isShiftDown() ? doc.redo() : doc.undo(); return true; }
     if (cmd && (code == 'Y' || code == 'y')) { doc.redo(); return true; }
     if (cmd && (code == 'C' || code == 'c')) { doc.copySelection(); return true; }
@@ -398,13 +450,14 @@ void MainComponent::nudgeSelection (int dx, int dy)
 // ----------------------------------------------------------------- menus ----
 juce::StringArray MainComponent::getMenuBarNames()
 {
+    if (isFilter()) return { "File", "Edit", "Process", "Pitch", "Hot Filters", "Scale", "Grid", "Layer", "View", "Help" };
     return { "File", "Presets", "Edit", "Process", "Pitch", "Hot Filters", "Scale", "Grid", "Layer", "View", "Help" };
 }
 
 juce::PopupMenu MainComponent::getMenuForIndex (int index, const juce::String& menuName)
 {
     if (menuName == "Presets") return presetsMenu();
-    if (index > 1) --index;   // indices below follow the menus without "Presets"
+    if (! isFilter() && index > 1) --index;   // indices below follow the menus without "Presets"
     juce::PopupMenu m;
     auto add = [&m] (int id, const juce::String& text, const juce::String& key = {}, bool enabled = true, bool ticked = false)
     {
@@ -426,14 +479,23 @@ juce::PopupMenu MainComponent::getMenuForIndex (int index, const juce::String& m
             add (mImportImage, "Import Picture File (PNG/JPG/GIF)...");
             add (mExportImage, "Export Picture as PNG...");
             m.addSeparator();
+            if (isFilter())
+            {
+                add (mFilterLoad, "Load Sound to Filter...");
+                add (mRender, "Render Filtered Sound...", cmd + "R", proc.getFilterSource() != nullptr);
+                add (mFilterApply, "Apply Filter to Sound", {}, proc.getFilterSource() != nullptr);
+                add (mFilterBatch, "Process Sounds Folder...");
+                add (mFilterPass, "New Pass-Through Filter (50% grey)");
+                m.addSeparator();
+            }
             add (mAnalyze, "Analyze Sound File to Picture...");
             add (mAnalyzeGrid, "Analyze Sound File to Grid Layer...");
-            add (mRender, "Render to Disk (WAV/AIFF)...", cmd + "R");
+            if (! isFilter()) add (mRender, "Render to Disk (WAV/AIFF)...", cmd + "R");
             m.addSeparator();
             add (mLoadScl, "Load Custom Tuning (.scl)...");
             add (mSaveScl, "Export Current Tuning (.scl)...");
             m.addSeparator();
-            add (mDemo, "Load Demo Picture");
+            add (mDemo, isFilter() ? "Load Demo Filter (sweeping band)" : "Load Demo Picture");
             if (proc.wrapperType == juce::AudioProcessor::wrapperType_Standalone)
                 add (mAudio, "Audio/MIDI Settings (ASIO, CoreAudio, WASAPI, ALSA, JACK)...");
 #if ! JUCE_MAC
@@ -585,6 +647,16 @@ void MainComponent::menuItemSelected (int id, int)
             displaceWindow = o.launchAsync();
             break;
         }
+        case mFilterLoad: loadFilterSource(); break;
+        case mFilterApply: applyFilter(); break;
+        case mFilterBatch: batchFilter(); break;
+        case mFilterPass:
+            stopPlay();
+            doc.pushUndo();
+            doc.makePassThroughFilter (doc.canvas.width(), doc.canvas.height());
+            doc.changed();
+            fitZoom();
+            break;
         case mPresetAdd: addPreset(); break;
         case mPresetSave:
         {
@@ -830,6 +902,7 @@ void MainComponent::analyzeSound (bool toGrid)
 
 void MainComponent::renderToDisk()
 {
+    if (isFilter()) { renderFilter(); return; }
     chooser = std::make_unique<juce::FileChooser> ("Render to disk", juce::File::getSpecialLocation (juce::File::userDocumentsDirectory).getChildFile ("render.wav"), "*.wav;*.aif;*.aiff");
     chooser->launchAsync (juce::FileBrowserComponent::saveMode | juce::FileBrowserComponent::warnAboutOverwriting,
                           [this] (const juce::FileChooser& fc)
@@ -887,6 +960,14 @@ void MainComponent::showAudioSettings()
 // ------------------------------------------------------------------ demo ----
 void MainComponent::loadDemo()
 {
+    if (isFilter())
+    {
+        stopPlay();
+        doc.loadDemoFilter();
+        fitZoom();
+        setStatus (proc.getFilterSource() ? "Demo filter loaded - press Space to hear it" : "Demo filter loaded - load a sound, then press Space");
+        return;
+    }
     stopPlay();
     doc.loadDemo();
     proc.syncParamsFromDoc();
@@ -986,5 +1067,79 @@ void MainComponent::deletePreset()
         safe->doc.file = juce::File();
         if (next != f && next.existsAsFile()) safe->loadPreset (next);
         safe->refreshPresetBox();
+    });
+}
+
+// ----------------------------------------------------------- Image Filter ----
+void MainComponent::updateSourceInfo()
+{
+    auto src = proc.getFilterSource();
+    shownSource = src.get();
+    if (! src) { settings.setSourceInfo ("No sound loaded - Load sound... (WAV, AIFF, FLAC, OGG; up to 10 min)"); return; }
+    settings.setSourceInfo (src->file.getFileName() + "\n" + juce::String (src->length() / src->sampleRate, 2) + " s, "
+                            + juce::String (src->sampleRate / 1000.0, 1) + " kHz, " + (src->right.empty() ? "mono" : "stereo"));
+}
+
+void MainComponent::loadFilterSource()
+{
+    chooser = std::make_unique<juce::FileChooser> ("Sound to filter", juce::File(), doc.formats.getWildcardForAllFormats());
+    chooser->launchAsync (juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles, [this] (const juce::FileChooser& fc)
+    {
+        auto f = fc.getResult();
+        if (! f.existsAsFile()) return;
+        juce::String err;
+        juce::MouseCursor::showWaitCursor();
+        bool ok = proc.loadFilterSource (f, err);
+        juce::MouseCursor::hideWaitCursor();
+        if (! ok) { showError ("Could not load the sound", err); return; }
+        updateSourceInfo();
+        menuItemsChanged();
+        setStatus ("Loaded " + f.getFileName() + " - press Space to hear it through the picture");
+    });
+}
+
+void MainComponent::renderFilter()
+{
+    auto src = proc.getFilterSource();
+    if (! src) { setStatus ("Load a sound to filter first"); return; }
+    auto suggested = src->file.getSiblingFile (src->file.getFileNameWithoutExtension() + " filtered.wav");
+    chooser = std::make_unique<juce::FileChooser> ("Render filtered sound", suggested, "*.wav");
+    chooser->launchAsync (juce::FileBrowserComponent::saveMode | juce::FileBrowserComponent::warnAboutOverwriting, [this] (const juce::FileChooser& fc)
+    {
+        auto f = fc.getResult();
+        if (f == juce::File()) return;
+        juce::String err;
+        juce::MouseCursor::showWaitCursor();
+        bool ok = proc.renderFilterToFile (f.withFileExtension ("wav"), err);
+        juce::MouseCursor::hideWaitCursor();
+        if (! ok) showError ("Render failed", err);
+        else setStatus ("Rendered " + f.withFileExtension ("wav").getFullPathName());
+    });
+}
+
+void MainComponent::applyFilter()
+{
+    juce::String err;
+    juce::MouseCursor::showWaitCursor();
+    bool ok = proc.applyFilterToSource (err);
+    juce::MouseCursor::hideWaitCursor();
+    if (! ok) { showError ("Apply filter", err); return; }
+    updateSourceInfo();
+    setStatus ("The filtered result is now the sound - paint a new filter to process it again");
+}
+
+void MainComponent::batchFilter()
+{
+    chooser = std::make_unique<juce::FileChooser> ("Folder of sounds to filter", juce::File(), "*");
+    chooser->launchAsync (juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectDirectories, [this] (const juce::FileChooser& fc)
+    {
+        auto dir = fc.getResult();
+        if (! dir.isDirectory()) return;
+        juce::String err;
+        juce::MouseCursor::showWaitCursor();
+        int n = proc.processFolder (dir, err);
+        juce::MouseCursor::hideWaitCursor();
+        if (err.isNotEmpty()) showError ("Process folder", err);
+        setStatus ("Filtered " + juce::String (n) + " sound(s) into " + dir.getChildFile ("Pictosynth filtered").getFullPathName());
     });
 }

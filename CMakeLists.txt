@@ -35,7 +35,8 @@ add_library(pictosynth_core STATIC
     src/core/ImageSynth.cpp
     src/core/Analyzer.cpp
     src/core/Processes.cpp
-    src/core/Painter.cpp)
+    src/core/Painter.cpp
+    src/core/ImageFilter.cpp)
 target_include_directories(pictosynth_core PUBLIC src/core)
 set_target_properties(pictosynth_core PROPERTIES POSITION_INDEPENDENT_CODE ON)
 if(MSVC)

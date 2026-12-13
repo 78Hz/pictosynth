@@ -190,6 +190,80 @@ int runSelfTest (const juce::File& dir)
         expect (r.canvas.layers[0].r.d == d.canvas.layers[0].r.d && r.instrument.type == d.instrument.type, "a preset reloads identically");
     }
 
+    // Image Filter room: load a sound, preview through processBlock, render, apply, batch, plugin state
+    {
+        PictosynthProcessor p;
+        auto snd = dir.getChildFile ("filter-src.wav");
+        {
+            // two seconds of a 220 Hz + 3520 Hz mix
+            Document dd; dd.canvas = ps::Canvas (64, 96, true);
+            for (int x = 0; x < 64; ++x) for (int row : { 24, 72 })
+                dd.canvas.layers[0].r.at (x, dd.canvas.rowToY (row)) = dd.canvas.layers[0].g.at (x, dd.canvas.rowToY (row)) = 1.0f;
+            dd.timeBase.setDuration (2.0, 64);
+            dd.renderToFile (snd, true, 1, err);
+        }
+        expect (p.loadFilterSource (snd, err) && p.getFilterSource()->length() > 80000, "load a sound into the Image Filter");
+        // filter picture: keep only the low band (rows below 48 grey, above black)
+        auto& fc = p.filterDoc.canvas;
+        for (int y = 0; y < fc.height(); ++y)
+            for (int x = 0; x < fc.width(); ++x)
+            {
+                float v = fc.yToRow (y) < 48 ? 0.5f : 0.0f;
+                fc.layers[0].r.at (x, y) = fc.layers[0].g.at (x, y) = v;
+            }
+        p.updateFilterPicture();
+        p.prepareToPlay (44100.0, 512);
+        juce::AudioBuffer<float> buf (2, 512); juce::MidiBuffer midi;
+        p.playFilter (0);
+        std::vector<float> rec;
+        for (int i = 0; i < 120; ++i) { p.processBlock (buf, midi); rec.insert (rec.end(), buf.getReadPointer (0), buf.getReadPointer (0) + 512); }
+        auto energyAt = [&] (const std::vector<float>& x, double hz)
+        {
+            size_t n = 32768; std::vector<std::complex<double>> sp (n);
+            for (size_t i = 0; i < n; ++i) sp[i] = x[i + 10000] * (0.5 - 0.5 * std::cos (2 * M_PI * i / (n - 1)));
+            ps::fft (sp);
+            size_t k = (size_t) std::lround (hz * n / 44100.0); double m = 0;
+            for (size_t j = k - 3; j <= k + 3; ++j) m = std::max (m, std::abs (sp[j]));
+            return m;
+        };
+        double lo = energyAt (rec, 220), hi = energyAt (rec, 3520);
+        std::printf ("      filter preview: 220 Hz %.1f, 3520 Hz %.3f\n", lo, hi);
+        expect (p.isFilterPlaying() && lo > 1000 * hi, "real-time preview filters the sound (low band kept, high band removed)");
+        // a 48 kHz device: preview is resampled and keeps the pitch
+        p.prepareToPlay (48000.0, 512);
+        p.playFilter (0);
+        rec.clear();
+        for (int i = 0; i < 120; ++i) { p.processBlock (buf, midi); rec.insert (rec.end(), buf.getReadPointer (0), buf.getReadPointer (0) + 512); }
+        {
+            size_t n = 32768; std::vector<std::complex<double>> sp (n);
+            for (size_t i = 0; i < n; ++i) sp[i] = rec[i + 10000] * (0.5 - 0.5 * std::cos (2 * M_PI * i / (n - 1)));
+            ps::fft (sp);
+            size_t best = 1; for (size_t k = 1; k < n / 2; ++k) if (std::abs (sp[k]) > std::abs (sp[best])) best = k;
+            expect (std::abs (best * 48000.0 / n - 220.0) < 3.0, "preview at another device rate keeps the pitch");
+        }
+        p.stopFilter();
+        for (int i = 0; i < 2; ++i) p.processBlock (buf, midi);
+        expect (! p.isFilterPlaying(), "preview stops");
+
+        auto out = dir.getChildFile ("filtered.wav");
+        expect (p.renderFilterToFile (out, err) && out.getSize() > 100000, "render the filtered sound to a file");
+        expect (p.applyFilterToSource (err) && p.getFilterSource()->length() > 80000, "apply the filter to the sound (iterate)");
+        auto folder = dir.getChildFile ("batch"); folder.createDirectory();
+        snd.copyFileTo (folder.getChildFile ("a.wav")); snd.copyFileTo (folder.getChildFile ("b.wav"));
+        expect (p.processFolder (folder, err) == 2 && folder.getChildFile ("Pictosynth filtered").getChildFile ("a filtered.wav").existsAsFile(),
+                "process a folder of sounds");
+
+        // plugin state keeps the filter picture and the sound's location
+        juce::MemoryBlock st; p.loadFilterSource (snd, err); p.editorRoom = 1; p.getStateInformation (st);
+        PictosynthProcessor q; q.setStateInformation (st.getData(), (int) st.getSize());
+        expect (q.filterDoc.canvas.layers[0].r.d == p.filterDoc.canvas.layers[0].r.d && q.getFilterSource()
+                && q.getFilterSource()->file == snd && q.editorRoom == 1, "plugin state keeps the Image Filter room");
+        // a fresh filter is pass-through
+        PictosynthProcessor fresh;
+        float mn = 1, mx = 0; for (float v : fresh.filterDoc.canvas.layers[0].r.d) { mn = std::min (mn, v); mx = std::max (mx, v); }
+        expect (mn == 0.5f && mx == 0.5f, "a new filter is 50% grey (pass-through)");
+    }
+
     // undo / redo
     float before = doc.canvas.layers[0].r.at (100, doc.canvas.rowToY (36));
     doc.applyProcess (ps::Process::OctaveUp);
